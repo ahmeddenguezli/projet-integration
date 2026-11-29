@@ -13,6 +13,30 @@ export function requireRoles(session: Principal, ...roles: Role[]) {
   }
 }
 
+export function canManageUser(
+  actor: Principal,
+  target: { id: string; role: Role; departmentId: string | null },
+) {
+  if (target.id === actor.user.id || target.role === Role.DIRECTOR) return false;
+  if (actor.user.role === Role.DIRECTOR) return true;
+  return (
+    actor.user.role === Role.DEPARTMENT_HEAD &&
+    actor.user.departmentId !== null &&
+    target.departmentId === actor.user.departmentId &&
+    (target.role === Role.STUDENT || target.role === Role.PROFESSOR)
+  );
+}
+
+export function canCreateAccountRole(actorRole: Role, targetRole: Role) {
+  if (actorRole === Role.DIRECTOR) {
+    return targetRole === Role.STUDENT || targetRole === Role.PROFESSOR || targetRole === Role.DEPARTMENT_HEAD;
+  }
+  if (actorRole === Role.DEPARTMENT_HEAD) {
+    return targetRole === Role.STUDENT || targetRole === Role.PROFESSOR;
+  }
+  return false;
+}
+
 export function userDepartmentId(session: Principal) {
   return session.user.departmentId ?? noDepartmentId;
 }

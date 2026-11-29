@@ -15,6 +15,7 @@ import {
   userDepartmentId,
 } from "@/lib/authorization";
 import { prisma } from "@/lib/db";
+import { createUserNotification, notifyDepartmentHead } from "@/lib/notifications";
 import { loadPortalData } from "@/lib/portal-data";
 import { canTransitionApplication, canTransitionRequest } from "@/lib/workflows";
 
@@ -63,6 +64,93 @@ async function requireDepartmentCourseManager(session: AuthenticatedSession, cou
   if (!course) throw new ApiError(404, "Cours introuvable.");
   assertDepartmentScope(session, course.departmentId);
   return course;
+}
+
+async function resolveScheduleGroup(
+  course: { id: string; departmentId: string; specialtyId: string | null },
+  groupId: string | null | undefined,
+  groupName: string | null | undefined,
+) {
+  const normalizedName = groupName?.trim() || null;
+  if (!groupId && !normalizedName) return { id: null, code: null };
+
+  const group = await prisma.studentGroup.findFirst({
+    where: {
+      ...(groupId ? { id: groupId } : { code: normalizedName ?? undefined }),
+      academicClass: {
+        ...(course.specialtyId ? { specialtyId: course.specialtyId } : {}),
+        specialty: { departmentId: course.departmentId },
+      },
+    },
+    select: { id: true, code: true },
+  });
+  if (!group || (normalizedName && normalizedName !== group.code)) {
+    throw new ApiError(400, "Le groupe doit appartenir à la filière et au département du cours.");
+  }
+  return group;
+}
+
+async function assertRoomInDepartment(roomId: string | null | undefined, departmentId: string) {
+  if (!roomId) return;
+  const room = await prisma.room.findUnique({
+    where: { id: roomId },
+    include: { buildingRef: { select: { departmentId: true } } },
+  });
+  if (!room || (room.buildingRef?.departmentId && room.buildingRef.departmentId !== departmentId)) {
+    throw new ApiError(400, "La salle doit appartenir au département du cours.");
+  }
+}
+
+async function assertScheduleHasNoConflict(input: {
+  courseId: string;
+  departmentId: string;
+  weekday: number;
+  startsAt: Date;
+  endsAt: Date;
+  roomId: string | null | undefined;
+  groupId: string | null;
+  groupName: string | null;
+  excludeId?: string;
+}) {
+  const course = await prisma.course.findUnique({
+    where: { id: input.courseId },
+    select: { assignments: { select: { professorId: true } } },
+  });
+  if (!course) throw new ApiError(404, "Cours introuvable.");
+
+  const departmentConflicts = [
+    ...(input.groupId ? [{ groupId: input.groupId }] : input.groupName ? [{ groupName: input.groupName }] : []),
+    ...(course.assignments.length
+      ? [{
+          course: {
+            assignments: {
+              some: { professorId: { in: course.assignments.map(({ professorId }) => professorId) } },
+            },
+          },
+        }]
+      : []),
+  ];
+  const conflicts = [
+    ...(input.roomId ? [{ roomId: input.roomId }] : []),
+    ...(departmentConflicts.length
+      ? [{ departmentId: input.departmentId, OR: departmentConflicts }]
+      : []),
+  ];
+  if (!conflicts.length) return;
+
+  const conflict = await prisma.scheduleEntry.findFirst({
+    where: {
+      weekday: input.weekday,
+      startsAt: { lt: input.endsAt },
+      endsAt: { gt: input.startsAt },
+      ...(input.excludeId ? { id: { not: input.excludeId } } : {}),
+      OR: conflicts,
+    },
+    select: { id: true },
+  });
+  if (conflict) {
+    throw new ApiError(409, "Cette séance chevauche déjà un cours pour la salle, le groupe ou l’enseignant.");
+  }
 }
 
 async function canMessage(session: AuthenticatedSession, recipientId: string) {
@@ -119,32 +207,107 @@ export async function POST(request: Request, context: RouteContext) {
 
     if (resource === "profile") {
       const data = parse(profileSchema, input);
-      const user = await prisma.user.update({
-        where: { id: session.user.id },
-        data,
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          phone: true,
-          address: true,
-          role: true,
-          departmentId: true,
-        },
+      const user = await prisma.$transaction(async (transaction) => {
+        const updated = await transaction.user.update({
+          where: { id: session.user.id },
+          data,
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            phone: true,
+            address: true,
+            role: true,
+            departmentId: true,
+          },
+        });
+        await transaction.auditLog.create({
+          data: {
+            actorId: session.user.id,
+            action: "PROFILE_UPDATED",
+            resource: "USER",
+            entityId: session.user.id,
+            metadata: { fields: Object.keys(data) },
+          },
+        });
+        return updated;
       });
       return NextResponse.json({ user });
+    }
+
+    if (resource === "student-issues") {
+      requireRoles(session, Role.PROFESSOR);
+      const data = parse(
+        z.object({
+          studentId: z.string().uuid(),
+          title: z.string().trim().min(3).max(180),
+          details: z.string().trim().min(5).max(5000),
+        }),
+        input,
+      );
+      const enrollment = await prisma.enrollment.findFirst({
+        where: {
+          studentId: data.studentId,
+          course: { assignments: { some: { professorId: session.user.id } } },
+        },
+        include: {
+          student: { select: { id: true, name: true, studentNumber: true } },
+          course: { select: { departmentId: true, title: true } },
+        },
+      });
+      if (!enrollment) {
+        throw new ApiError(404, "Cet étudiant n’est inscrit à aucun de vos cours.");
+      }
+
+      const issue = await prisma.$transaction(async (transaction) => {
+        const created = await transaction.onlineRequest.create({
+          data: {
+            ownerId: session.user.id,
+            departmentId: enrollment.course.departmentId,
+            type: "STUDENT_INFORMATION_ISSUE",
+            title: `Dossier étudiant · ${enrollment.student.name} · ${data.title}`,
+            details: [
+              `Étudiant : ${enrollment.student.name} (${enrollment.student.studentNumber ?? "matricule non renseigné"})`,
+              `Cours partagé : ${enrollment.course.title}`,
+              "",
+              data.details,
+            ].join("\n"),
+          },
+        });
+        await notifyDepartmentHead(
+          transaction,
+          enrollment.course.departmentId,
+          "Signalement de dossier étudiant",
+          `${session.user.name} · ${enrollment.student.name}`,
+          "/chef-departement/validations",
+        );
+        return created;
+      });
+      return jsonCreated({ record: issue });
     }
 
     if (resource === "reclamations") {
       requireRoles(session, Role.STUDENT);
       const data = parse(requestSchema, input);
-      const complaint = await prisma.complaint.create({
-        data: {
-          ownerId: session.user.id,
-          departmentId: session.user.departmentId,
-          subject: data.title,
-          details: data.details,
-        },
+      const complaint = await prisma.$transaction(async (transaction) => {
+        const created = await transaction.complaint.create({
+          data: {
+            ownerId: session.user.id,
+            departmentId: session.user.departmentId,
+            subject: data.title,
+            details: data.details,
+          },
+        });
+        if (session.user.departmentId) {
+          await notifyDepartmentHead(
+            transaction,
+            session.user.departmentId,
+            "Nouvelle réclamation",
+            `${session.user.name} · ${data.title}`,
+            "/chef-departement/reclamations",
+          );
+        }
+        return created;
       });
       return jsonCreated({ record: complaint });
     }
@@ -182,14 +345,26 @@ export async function POST(request: Request, context: RouteContext) {
       requireRoles(session, Role.STUDENT);
       const data = parse(requestSchema, input);
       const type = resource === "documents" ? "DOCUMENT" : resource === "stages" ? "INTERNSHIP" : "OTHER";
-      const created = await prisma.onlineRequest.create({
-        data: {
-          ownerId: session.user.id,
-          departmentId: session.user.departmentId,
-          type,
-          title: data.title,
-          details: data.details,
-        },
+      const created = await prisma.$transaction(async (transaction) => {
+        const request = await transaction.onlineRequest.create({
+          data: {
+            ownerId: session.user.id,
+            departmentId: session.user.departmentId,
+            type,
+            title: data.title,
+            details: data.details,
+          },
+        });
+        if (session.user.departmentId) {
+          await notifyDepartmentHead(
+            transaction,
+            session.user.departmentId,
+            "Nouvelle demande étudiante",
+            `${session.user.name} · ${data.title}`,
+            "/chef-departement/validations",
+          );
+        }
+        return request;
       });
       return jsonCreated({ record: created });
     }
@@ -214,15 +389,25 @@ export async function POST(request: Request, context: RouteContext) {
         });
         if (!attendance) throw new ApiError(404, "Absence introuvable ou déjà justifiée.");
 
-        const created = await prisma.onlineRequest.create({
-          data: {
-            ownerId: session.user.id,
-            departmentId: attendance.session.course.departmentId,
-            attendanceRecordId: attendance.id,
-            type: "ABSENCE_JUSTIFICATION",
-            title: `Justificatif · ${attendance.session.course.title}`,
-            details: data.details,
-          },
+        const created = await prisma.$transaction(async (transaction) => {
+          const request = await transaction.onlineRequest.create({
+            data: {
+              ownerId: session.user.id,
+              departmentId: attendance.session.course.departmentId,
+              attendanceRecordId: attendance.id,
+              type: "ABSENCE_JUSTIFICATION",
+              title: `Justificatif · ${attendance.session.course.title}`,
+              details: data.details,
+            },
+          });
+          await notifyDepartmentHead(
+            transaction,
+            attendance.session.course.departmentId,
+            "Justificatif d’absence à examiner",
+            `${session.user.name} · ${attendance.session.course.title}`,
+            "/chef-departement/validations",
+          );
+          return request;
         });
         return jsonCreated({ record: created });
       }
@@ -327,6 +512,13 @@ export async function POST(request: Request, context: RouteContext) {
             body: data.body,
           },
         });
+        await createUserNotification(
+          transaction,
+          data.recipientId,
+          "Nouveau message",
+          `${session.user.name} · ${data.subject}`,
+          "/messagerie",
+        );
         return transaction.conversation.update({
           where: { id: createdConversation.id },
           data: { updatedAt: new Date() },
@@ -350,11 +542,23 @@ export async function POST(request: Request, context: RouteContext) {
           published: true,
           OR: [{ deadline: null }, { deadline: { gte: new Date() } }],
         },
-        select: { id: true },
+        select: { id: true, departmentId: true, title: true },
       });
       if (!offer) throw new ApiError(404, "Cette offre n’est plus disponible.");
-      const application = await prisma.internshipApplication.create({
-        data: { offerId: offer.id, studentId: session.user.id, message: data.message },
+      const application = await prisma.$transaction(async (transaction) => {
+        const created = await transaction.internshipApplication.create({
+          data: { offerId: offer.id, studentId: session.user.id, message: data.message },
+        });
+        if (offer.departmentId) {
+          await notifyDepartmentHead(
+            transaction,
+            offer.departmentId,
+            "Nouvelle candidature de stage",
+            `${session.user.name} · ${offer.title}`,
+            "/chef-departement/applications",
+          );
+        }
+        return created;
       });
       return jsonCreated({ record: application });
     }
@@ -395,17 +599,30 @@ export async function POST(request: Request, context: RouteContext) {
       );
       const canPublish =
         session.user.role === Role.DEPARTMENT_HEAD || session.user.role === Role.DIRECTOR;
-      const event = await prisma.universityEvent.create({
-        data: {
-          title: data.title,
-          description: data.details,
-          location: data.location,
-          startsAt: data.startsAt,
-          endsAt: data.endsAt,
-          createdById: session.user.id,
-          departmentId: session.user.role === Role.DIRECTOR ? null : session.user.departmentId,
-          status: canPublish ? "PUBLISHED" : "PENDING",
-        },
+      const departmentId = session.user.role === Role.DIRECTOR ? null : session.user.departmentId;
+      const event = await prisma.$transaction(async (transaction) => {
+        const created = await transaction.universityEvent.create({
+          data: {
+            title: data.title,
+            description: data.details,
+            location: data.location,
+            startsAt: data.startsAt,
+            endsAt: data.endsAt,
+            createdById: session.user.id,
+            departmentId,
+            status: canPublish ? "PUBLISHED" : "PENDING",
+          },
+        });
+        if (!canPublish && departmentId) {
+          await notifyDepartmentHead(
+            transaction,
+            departmentId,
+            "Proposition d’événement à examiner",
+            `${session.user.name} · ${data.title}`,
+            "/chef-departement/evenements",
+          );
+        }
+        return created;
       });
       return jsonCreated({ record: event });
     }
@@ -445,36 +662,49 @@ export async function POST(request: Request, context: RouteContext) {
           maxValue: z.number().positive().max(100).default(20),
           coefficient: z.number().positive().max(20).default(1),
           comment: z.string().trim().max(1000).optional(),
-        }),
+        }).refine((value) => value.value <= value.maxValue),
         input,
       );
-      await requireCourse(session, data.courseId);
+      const course = await requireCourse(session, data.courseId);
       const [enrollment, exam] = await Promise.all([
-        prisma.enrollment.findFirst({ where: { studentId: data.studentId, courseId: data.courseId } }),
+        prisma.enrollment.findFirst({
+          where: { studentId: data.studentId, courseId: data.courseId },
+          include: { student: { select: { name: true } } },
+        }),
         prisma.exam.findFirst({ where: { id: data.examId, courseId: data.courseId } }),
       ]);
       if (!enrollment || !exam) throw new ApiError(400, "L’étudiant ou l’évaluation ne correspond pas à ce cours.");
-      const grade = await prisma.grade.upsert({
-        where: { studentId_examId: { studentId: data.studentId, examId: data.examId } },
-        update: {
-          courseId: data.courseId,
-          enteredById: session.user.id,
-          value: data.value,
-          maxValue: data.maxValue,
-          coefficient: data.coefficient,
-          comment: data.comment,
-          published: false,
-        },
-        create: {
-          studentId: data.studentId,
-          courseId: data.courseId,
-          examId: data.examId,
-          enteredById: session.user.id,
-          value: data.value,
-          maxValue: data.maxValue,
-          coefficient: data.coefficient,
-          comment: data.comment,
-        },
+      const grade = await prisma.$transaction(async (transaction) => {
+        const savedGrade = await transaction.grade.upsert({
+          where: { studentId_examId: { studentId: data.studentId, examId: data.examId } },
+          update: {
+            courseId: data.courseId,
+            enteredById: session.user.id,
+            value: data.value,
+            maxValue: data.maxValue,
+            coefficient: data.coefficient,
+            comment: data.comment,
+            published: false,
+          },
+          create: {
+            studentId: data.studentId,
+            courseId: data.courseId,
+            examId: data.examId,
+            enteredById: session.user.id,
+            value: data.value,
+            maxValue: data.maxValue,
+            coefficient: data.coefficient,
+            comment: data.comment,
+          },
+        });
+        await notifyDepartmentHead(
+          transaction,
+          course.departmentId,
+          "Note à valider",
+          `${enrollment.student.name} · ${course.title}`,
+          "/chef-departement/notes",
+        );
+        return savedGrade;
       });
       return jsonCreated({ record: grade });
     }
@@ -609,11 +839,12 @@ export async function POST(request: Request, context: RouteContext) {
       const data = parse(
         z.object({
           courseId: z.string().uuid(),
-          roomId: z.string().uuid().optional(),
+          roomId: z.string().uuid().nullable().optional(),
           weekday: z.number().int().min(1).max(6),
           startsAt: z.string().regex(/^\d{2}:\d{2}$/),
           endsAt: z.string().regex(/^\d{2}:\d{2}$/),
-          groupName: z.string().trim().max(40).optional(),
+          groupId: z.string().uuid().nullable().optional(),
+          groupName: z.string().trim().max(40).nullable().optional(),
         }),
         input,
       );
@@ -621,6 +852,18 @@ export async function POST(request: Request, context: RouteContext) {
       const start = new Date(`1970-01-01T${data.startsAt}:00.000Z`);
       const end = new Date(`1970-01-01T${data.endsAt}:00.000Z`);
       if (end <= start) throw new ApiError(400, "L’heure de fin doit être postérieure à l’heure de début.");
+      const group = await resolveScheduleGroup(course, data.groupId, data.groupName);
+      await assertRoomInDepartment(data.roomId, course.departmentId);
+      await assertScheduleHasNoConflict({
+        courseId: course.id,
+        departmentId: course.departmentId,
+        weekday: data.weekday,
+        startsAt: start,
+        endsAt: end,
+        roomId: data.roomId,
+        groupId: group.id,
+        groupName: group.code,
+      });
       const schedule = await prisma.scheduleEntry.create({
         data: {
           courseId: course.id,
@@ -629,7 +872,8 @@ export async function POST(request: Request, context: RouteContext) {
           weekday: data.weekday,
           startsAt: start,
           endsAt: end,
-          groupName: data.groupName,
+          groupId: group.id,
+          groupName: group.code,
         },
       });
       return jsonCreated({ record: schedule });
@@ -770,7 +1014,7 @@ export async function PATCH(request: Request, context: RouteContext) {
             data: { status: AttendanceStatus.EXCUSED },
           });
         }
-        return transaction.onlineRequest.update({
+        const request = await transaction.onlineRequest.update({
           where: { id: current.id },
           data: {
             status,
@@ -781,6 +1025,21 @@ export async function PATCH(request: Request, context: RouteContext) {
                 : null,
           },
         });
+        const statusLabels: Record<RequestStatus, string> = {
+          PENDING: "en attente",
+          IN_REVIEW: "en cours d’examen",
+          APPROVED: "approuvée",
+          REJECTED: "refusée",
+          NEEDS_INFO: "en attente d’informations complémentaires",
+        };
+        await createUserNotification(
+          transaction,
+          current.ownerId,
+          "Mise à jour de votre demande",
+          `${current.title} · ${statusLabels[status]}${data.decisionNote ? ` · ${data.decisionNote}` : ""}`,
+          current.attendanceRecordId ? "/absences" : "/demandes",
+        );
+        return request;
       });
       return NextResponse.json({ record: updated });
     }
@@ -894,6 +1153,7 @@ export async function PATCH(request: Request, context: RouteContext) {
           weekday: z.number().int().min(1).max(6).optional(),
           startsAt: z.string().regex(/^\d{2}:\d{2}$/).optional(),
           endsAt: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+          groupId: z.string().uuid().nullable().optional(),
           groupName: z.string().trim().max(40).nullable().optional(),
         }).refine((value) => Object.keys(value).some((key) => key !== "id")),
         input,
@@ -903,7 +1163,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       assertDepartmentScope(session, entry.departmentId);
       const course = data.courseId
         ? await requireDepartmentCourseManager(session, data.courseId)
-        : null;
+        : await requireDepartmentCourseManager(session, entry.courseId);
       const startsAt = data.startsAt
         ? new Date(`1970-01-01T${data.startsAt}:00.000Z`)
         : entry.startsAt;
@@ -911,15 +1171,38 @@ export async function PATCH(request: Request, context: RouteContext) {
         ? new Date(`1970-01-01T${data.endsAt}:00.000Z`)
         : entry.endsAt;
       if (endsAt <= startsAt) throw new ApiError(400, "L’heure de fin doit être postérieure à l’heure de début.");
+      const roomId = data.roomId !== undefined ? data.roomId : entry.roomId;
+      const groupId = data.groupId !== undefined ? data.groupId : entry.groupId;
+      const groupName = data.groupName !== undefined
+        ? data.groupName
+        : data.groupId !== undefined && data.groupId !== entry.groupId
+          ? null
+          : entry.groupName;
+      const group = await resolveScheduleGroup(course, groupId, groupName);
+      await assertRoomInDepartment(roomId, course.departmentId);
+      const weekday = data.weekday ?? entry.weekday;
+      await assertScheduleHasNoConflict({
+        courseId: course.id,
+        departmentId: course.departmentId,
+        weekday,
+        startsAt,
+        endsAt,
+        roomId,
+        groupId: group.id,
+        groupName: group.code,
+        excludeId: entry.id,
+      });
       const updated = await prisma.scheduleEntry.update({
         where: { id: entry.id },
         data: {
-          ...(course ? { courseId: course.id, departmentId: course.departmentId } : {}),
-          ...(data.roomId !== undefined ? { roomId: data.roomId } : {}),
-          ...(data.weekday !== undefined ? { weekday: data.weekday } : {}),
+          courseId: course.id,
+          departmentId: course.departmentId,
+          roomId,
+          weekday,
           ...(data.startsAt ? { startsAt } : {}),
           ...(data.endsAt ? { endsAt } : {}),
-          ...(data.groupName !== undefined ? { groupName: data.groupName } : {}),
+          groupId: group.id,
+          groupName: group.code,
         },
       });
       return NextResponse.json({ record: updated });
@@ -971,14 +1254,16 @@ export async function PATCH(request: Request, context: RouteContext) {
       );
       const announcement = await prisma.announcement.findUnique({ where: { id: data.id } });
       if (!announcement) throw new ApiError(404, "Annonce introuvable.");
-      if (announcement.createdById !== session.user.id) {
-        requireRoles(session, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
-      }
-      if (announcement.departmentId) {
-        if (session.user.role === Role.DIRECTOR) {
-          assertDepartmentScope(session, announcement.departmentId);
-        } else if (session.user.departmentId !== announcement.departmentId) {
+      if (session.user.role !== Role.DIRECTOR) {
+        requireRoles(session, Role.PROFESSOR, Role.DEPARTMENT_HEAD);
+        if (!announcement.departmentId || announcement.departmentId !== session.user.departmentId) {
           throw new ApiError(403, "Cette annonce ne relève pas de votre département.");
+        }
+        if (
+          announcement.createdById !== session.user.id &&
+          session.user.role !== Role.DEPARTMENT_HEAD
+        ) {
+          throw new ApiError(403, "Vous ne pouvez modifier que vos propres annonces.");
         }
       }
       const updated = await prisma.announcement.update({
@@ -1052,9 +1337,19 @@ export async function PATCH(request: Request, context: RouteContext) {
       if (!canTransitionRequest(complaint.status, status)) {
         throw new ApiError(409, "Cette transition de réclamation n’est pas autorisée.");
       }
-      const updated = await prisma.complaint.update({
-        where: { id: complaint.id },
-        data: { status, resolution: data.resolution },
+      const updated = await prisma.$transaction(async (transaction) => {
+        const updatedComplaint = await transaction.complaint.update({
+          where: { id: complaint.id },
+          data: { status, resolution: data.resolution },
+        });
+        await createUserNotification(
+          transaction,
+          complaint.ownerId,
+          "Mise à jour de votre réclamation",
+          `${complaint.subject} · ${status.replaceAll("_", " ")}${data.resolution ? ` · ${data.resolution}` : ""}`,
+          "/reclamations",
+        );
+        return updatedComplaint;
       });
       return NextResponse.json({ record: updated });
     }
@@ -1071,9 +1366,12 @@ export async function PATCH(request: Request, context: RouteContext) {
       );
       const grade = await prisma.grade.findUnique({
         where: { id: data.id },
-        include: { course: true },
+        include: { course: true, student: { select: { name: true } } },
       });
       if (!grade) throw new ApiError(404, "Note introuvable.");
+      if (data.value !== undefined && data.value > Number(grade.maxValue)) {
+        throw new ApiError(400, "La note obtenue ne peut pas dépasser la note maximale.");
+      }
       if (session.user.role === Role.PROFESSOR) {
         await requireCourse(session, grade.courseId);
         if (grade.enteredById !== session.user.id) throw new ApiError(403, "Cette note n’a pas été saisie par vous.");
@@ -1085,13 +1383,46 @@ export async function PATCH(request: Request, context: RouteContext) {
           throw new ApiError(403, "La direction peut valider les notes mais ne peut pas les modifier.");
         }
       }
-      const updated = await prisma.grade.update({
-        where: { id: grade.id },
-        data: {
-          ...(data.value !== undefined ? { value: data.value } : {}),
-          ...(data.comment !== undefined ? { comment: data.comment } : {}),
-          ...(data.published !== undefined ? { published: data.published } : {}),
-        },
+      const isProfessorEdit =
+        session.user.role === Role.PROFESSOR &&
+        (data.value !== undefined || data.comment !== undefined);
+      const published = isProfessorEdit ? false : data.published ?? grade.published;
+      const updated = await prisma.$transaction(async (transaction) => {
+        const savedGrade = await transaction.grade.update({
+          where: { id: grade.id },
+          data: {
+            ...(data.value !== undefined ? { value: data.value } : {}),
+            ...(data.comment !== undefined ? { comment: data.comment } : {}),
+            ...(isProfessorEdit || data.published !== undefined ? { published } : {}),
+          },
+        });
+        if (isProfessorEdit) {
+          await notifyDepartmentHead(
+            transaction,
+            grade.course.departmentId,
+            "Note à valider",
+            `${grade.student.name} · ${grade.course.title}`,
+            "/chef-departement/notes",
+          );
+          if (grade.published) {
+            await createUserNotification(
+              transaction,
+              grade.studentId,
+              "Résultat en cours de révision",
+              `${grade.course.title} · la note a été retirée temporairement, le temps d’une nouvelle validation.`,
+              "/notes",
+            );
+          }
+        } else if (data.published !== undefined && data.published !== grade.published) {
+          await createUserNotification(
+            transaction,
+            grade.studentId,
+            data.published ? "Résultat publié" : "Résultat en cours de révision",
+            `${grade.course.title} · ${data.published ? "votre note est désormais consultable." : "la note a été retirée temporairement."}`,
+            "/notes",
+          );
+        }
+        return savedGrade;
       });
       return NextResponse.json({ record: updated });
     }
@@ -1122,9 +1453,19 @@ export async function PATCH(request: Request, context: RouteContext) {
       if (!canTransitionApplication(application.status, next)) {
         throw new ApiError(409, "Cette transition de candidature n’est pas autorisée.");
       }
-      const updated = await prisma.internshipApplication.update({
-        where: { id: application.id },
-        data: { status: next },
+      const updated = await prisma.$transaction(async (transaction) => {
+        const savedApplication = await transaction.internshipApplication.update({
+          where: { id: application.id },
+          data: { status: next },
+        });
+        await createUserNotification(
+          transaction,
+          application.studentId,
+          "Mise à jour de votre candidature",
+          `${application.offer.title} · ${next.replaceAll("_", " ")}`,
+          "/offres",
+        );
+        return savedApplication;
       });
       return NextResponse.json({ record: updated });
     }
@@ -1153,16 +1494,28 @@ export async function PATCH(request: Request, context: RouteContext) {
       if (!data.status && event.status !== "PENDING") {
         throw new ApiError(409, "Un événement publié ne peut plus être modifié ici.");
       }
-      const updated = await prisma.universityEvent.update({
-        where: { id: event.id },
-        data: {
-          ...(data.title !== undefined ? { title: data.title } : {}),
-          ...(data.details !== undefined ? { description: data.details } : {}),
-          ...(data.location !== undefined ? { location: data.location } : {}),
-          ...(data.startsAt !== undefined ? { startsAt: data.startsAt } : {}),
-          ...(data.endsAt !== undefined ? { endsAt: data.endsAt } : {}),
-          ...(data.status !== undefined ? { status: data.status } : {}),
-        },
+      const updated = await prisma.$transaction(async (transaction) => {
+        const savedEvent = await transaction.universityEvent.update({
+          where: { id: event.id },
+          data: {
+            ...(data.title !== undefined ? { title: data.title } : {}),
+            ...(data.details !== undefined ? { description: data.details } : {}),
+            ...(data.location !== undefined ? { location: data.location } : {}),
+            ...(data.startsAt !== undefined ? { startsAt: data.startsAt } : {}),
+            ...(data.endsAt !== undefined ? { endsAt: data.endsAt } : {}),
+            ...(data.status !== undefined ? { status: data.status } : {}),
+          },
+        });
+        if (data.status) {
+          await createUserNotification(
+            transaction,
+            event.createdById,
+            data.status === "PUBLISHED" ? "Événement approuvé" : "Proposition d’événement refusée",
+            `${event.title} · ${data.status === "PUBLISHED" ? "votre événement est publié." : "votre proposition n’a pas été retenue."}`,
+            "/evenements",
+          );
+        }
+        return savedEvent;
       });
       return NextResponse.json({ record: updated });
     }

@@ -21,14 +21,17 @@ export function LoginForm() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const result = (await response.json()) as { error?: string };
+      const result = (await response.json()) as {
+        error?: string;
+        user?: { mustChangePassword?: boolean };
+      };
 
       if (!response.ok) {
         setError(result.error ?? "La connexion a échoué.");
         return;
       }
 
-      router.replace("/");
+      router.replace(result.user?.mustChangePassword ? "/changer-mot-de-passe" : "/");
       router.refresh();
     } catch {
       setError("Le serveur est momentanément indisponible.");

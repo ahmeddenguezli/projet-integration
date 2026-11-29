@@ -41,14 +41,23 @@ export async function POST(request: Request) {
 
   const user = await prisma.user.findUnique({
     where: { email },
-    select: { id: true, email: true, name: true, role: true, departmentId: true, passwordHash: true },
+    select: {
+      id: true,
+      email: true,
+      name: true,
+      role: true,
+      departmentId: true,
+      passwordHash: true,
+      isActive: true,
+      mustChangePassword: true,
+    },
   });
   const passwordMatches = await verifyPassword(
     parsed.data.password,
     user?.passwordHash ?? (await dummyHash),
   );
 
-  if (!user || !passwordMatches) {
+  if (!user || !user.isActive || !passwordMatches) {
     const windowExpired =
       !attempt || now.getTime() - attempt.windowStarted.getTime() >= lockoutWindowMs;
     const nextCount = windowExpired ? 1 : attempt.attempts + 1;
@@ -81,6 +90,7 @@ export async function POST(request: Request) {
       name: user.name,
       role: user.role,
       departmentId: user.departmentId,
+      mustChangePassword: user.mustChangePassword,
     },
   });
 }

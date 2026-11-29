@@ -558,8 +558,15 @@ async function main() {
 
   await Promise.all(
     gradeValues.flatMap(({ exam, course, enteredBy, values, coefficient }) =>
-      students.map((enrolledStudent, index) =>
-        prisma.grade.upsert({
+      students.map((enrolledStudent, index) => {
+        const pendingValidation =
+          exam.id === databaseExam.id && enrolledStudent.id === secondStudent.id;
+        const comment = pendingValidation
+          ? "Note en attente de validation."
+          : values[index] < 10
+            ? "Résultat à consolider."
+            : "Résultat publié.";
+        return prisma.grade.upsert({
           where: {
             studentId_examId: {
               studentId: enrolledStudent.id,
@@ -572,8 +579,8 @@ async function main() {
             value: values[index],
             maxValue: 20,
             coefficient,
-            comment: values[index] < 10 ? "Résultat à consolider." : "Résultat publié.",
-            published: true,
+            comment,
+            published: !pendingValidation,
           },
           create: {
             studentId: enrolledStudent.id,
@@ -583,11 +590,11 @@ async function main() {
             value: values[index],
             maxValue: 20,
             coefficient,
-            comment: values[index] < 10 ? "Résultat à consolider." : "Résultat publié.",
-            published: true,
+            comment,
+            published: !pendingValidation,
           },
-        }),
-      ),
+        });
+      }),
     ),
   );
 

@@ -4,7 +4,6 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/portal/Icon";
-import { searchStudentCatalog } from "@/lib/student";
 import type {
   Account,
   HelpCard,
@@ -49,6 +48,8 @@ export function AppShell({
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState("");
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
@@ -56,15 +57,24 @@ export function AppShell({
   const [notificationsError, setNotificationsError] = useState("");
   const [logoutError, setLogoutError] = useState("");
   const headerMenusRef = useRef<HTMLDivElement>(null);
+  const notificationsLoaded = useRef(false);
+  const [searchResult, setSearchResult] = useState<{
+    query: string;
+    records: { label: string; href: string; group: string }[];
+  } | null>(null);
   const results = useMemo(() => {
-    if (account.role === "Étudiante") return searchStudentCatalog(query).slice(0, 8);
     const term = query.trim().toLocaleLowerCase("fr");
     if (!term) return [];
-    return nav
+    const navigationResults = nav
       .filter((item) => item.label.toLocaleLowerCase("fr").includes(term))
-      .slice(0, 8)
       .map((item) => ({ label: item.label, href: item.href, group: "Navigation" }));
-  }, [account.role, nav, query]);
+    const uniqueResults = new Map<string, { label: string; href: string; group: string }>();
+    const databaseResults = searchResult?.query === query.trim() ? searchResult.records : [];
+    for (const result of [...navigationResults, ...databaseResults]) {
+      uniqueResults.set(`${result.href}:${result.label}`, result);
+    }
+    return [...uniqueResults.values()].slice(0, 8);
+  }, [nav, query, searchResult]);
 
   useEffect(() => {
     function handlePointerDown(event: PointerEvent) {
@@ -97,8 +107,54 @@ export function AppShell({
     "/emploi-du-temps";
   const hasUnreadNotifications = notifications.some((item) => item.status === "Non lu");
 
+  function handleSearchChange(value: string) {
+    setQuery(value);
+    setSearchError("");
+    const term = value.trim();
+    if (term.length < 2) {
+      setSearchResult(null);
+      setSearchLoading(false);
+    } else {
+      setSearchLoading(true);
+    }
+  }
+
   useEffect(() => {
-    if (!notificationsOpen) return;
+    const term = query.trim();
+    if (term.length < 2) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      fetch(`/api/portal/search?q=${encodeURIComponent(term)}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      })
+        .then(async (response) => {
+          const result = (await response.json()) as {
+            records?: { label: string; href: string; group: string }[];
+            error?: string;
+          };
+          if (!response.ok) throw new Error(result.error ?? "Impossible d’effectuer la recherche.");
+          setSearchResult({ query: term, records: result.records ?? [] });
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          setSearchResult({ query: term, records: [] });
+          setSearchError(error instanceof Error ? error.message : "Impossible d’effectuer la recherche.");
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setSearchLoading(false);
+        });
+    }, 250);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query]);
+
+  useEffect(() => {
+    if (!notificationsOpen && notificationsLoaded.current) return;
     let active = true;
 
     fetch("/api/portal/notifications", { cache: "no-store" })
@@ -111,7 +167,10 @@ export function AppShell({
         if (active) setNotificationsError("Les notifications ne sont pas disponibles.");
       })
       .finally(() => {
-        if (active) setNotificationsLoading(false);
+        if (active) {
+          setNotificationsLoading(false);
+          notificationsLoaded.current = true;
+        }
       });
 
     return () => {
@@ -169,8 +228,10 @@ export function AppShell({
           <div className="relative hidden min-w-0 flex-1 md:block">
             <SearchField
               query={query}
-              onChange={setQuery}
+              onChange={handleSearchChange}
               results={results}
+              loading={searchLoading}
+              error={searchError}
               showShortcut
             />
           </div>
@@ -296,7 +357,13 @@ export function AppShell({
           </div>
         </div>
         <div className="px-3 pb-3.5 sm:px-4 md:hidden">
-          <SearchField query={query} onChange={setQuery} results={results} />
+          <SearchField
+            query={query}
+            onChange={handleSearchChange}
+            results={results}
+            loading={searchLoading}
+            error={searchError}
+          />
         </div>
       </header>
 
@@ -515,11 +582,15 @@ function SearchField({
   query,
   onChange,
   results,
+  loading,
+  error,
   showShortcut = false,
 }: {
   query: string;
   onChange: (value: string) => void;
   results: { label: string; href: string; group: string }[];
+  loading: boolean;
+  error: string;
   showShortcut?: boolean;
 }) {
   return (
@@ -530,6 +601,7 @@ function SearchField({
           value={query}
           onChange={(event) => onChange(event.target.value)}
           placeholder="Rechercher un cours, un document, un service…"
+          aria-label="Rechercher un cours, un document ou un service"
           className="min-w-0 flex-1 bg-transparent text-[12px] text-[#202d46] outline-none placeholder:text-[#738099]"
         />
         {showShortcut ? (
@@ -537,10 +609,14 @@ function SearchField({
         ) : null}
       </label>
       {query.trim() ? (
-        <ul className="absolute top-12 z-20 w-full overflow-hidden rounded-lg border border-[#e5e9f1] bg-white shadow-sm">
-          {results.length === 0 ? (
+        <ul className="absolute top-12 z-20 w-full overflow-hidden rounded-lg border border-[#e5e9f1] bg-white shadow-sm" aria-live="polite">
+          {error ? (
+            <li role="alert" className="px-3 py-2.5 text-[12px] text-[#a33c36]">{error}</li>
+          ) : loading ? (
+            <li role="status" className="px-3 py-2.5 text-[12px] text-[#738099]">Recherche en cours…</li>
+          ) : results.length === 0 ? (
             <li className="px-3 py-2.5 text-[12px] text-[#738099]">
-              Aucun service ne correspond. La recherche globale nécessite le serveur.
+              Aucun résultat ne correspond à votre recherche.
             </li>
           ) : (
             results.map((result) => (

@@ -193,33 +193,6 @@ export const studentServices: ServiceGroup[] = serviceGroups.map((group) => ({
   })),
 }));
 
-export function searchStudentCatalog(query: string) {
-  const term = query.trim().toLowerCase();
-  if (!term) return [];
-
-  const entries = [
-    ...studentNav.map((item) => ({
-      label: item.label,
-      href: item.href,
-      group: "Navigation",
-    })),
-    ...studentCourses.map((course) => ({
-      label: course.title,
-      href: "/cours",
-      group: "Cours",
-    })),
-    ...studentServices.flatMap((group) =>
-      group.links.map((link) => ({
-        label: link.label,
-        href: link.href,
-        group: group.title,
-      })),
-    ),
-  ];
-
-  return entries.filter((entry) => entry.label.toLowerCase().includes(term));
-}
-
 export const weekDays: { id: string; label: string; date: string; sessions: Session[] }[] = [
   {
     id: "lun",

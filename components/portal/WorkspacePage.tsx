@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/portal/Icon";
+import { DepartmentManagementPage, UserManagementPage } from "@/components/portal/UserManagementPage";
 import type {
   WorkspaceDefinition,
   WorkspacePageDefinition,
@@ -36,6 +37,7 @@ function pageAction(slug: string, role: WorkspaceDefinition["role"]) {
   if (slug === "profile") return "Modifier mes coordonnées";
   if (slug === "annonces" && role !== "student") return "Publier une annonce";
   if (slug === "messagerie") return "Nouveau message";
+  if (slug === "etudiants" && role === "professor") return "Signaler un dossier étudiant";
   if (slug === "evenements" && role !== "director" && role !== "department") return "Proposer un événement";
   if (slug === "evenements" && role !== "student") return "Créer un événement";
   if (role === "student") {
@@ -55,6 +57,8 @@ function pageAction(slug: string, role: WorkspaceDefinition["role"]) {
     return undefined;
   }
   if ((role === "department" || role === "director") && slug === "notes") return "Valider une note";
+  if ((role === "department" || role === "director") && slug === "applications") return "Traiter une candidature";
+  if ((role === "department" || role === "director") && slug === "reclamations") return "Traiter une réclamation";
   if (slug === "gestion-academique") return "Publier une annonce";
   if (slug === "cours") return "Créer un cours";
   if (slug === "emploi-du-temps") return "Ajouter une séance";
@@ -75,6 +79,8 @@ export function WorkspacePage({
   page: WorkspacePageDefinition | null;
 }) {
   if (!page) return <Dashboard workspace={workspace} />;
+  if (page.slug === "utilisateurs") return <UserManagementPage workspace={workspace} />;
+  if (page.slug === "departements" && workspace.role === "director") return <DepartmentManagementPage />;
   return <DataPage key={`${workspace.role}-${page.slug}`} workspace={workspace} page={page} />;
 }
 
@@ -240,7 +246,9 @@ function DataPage({
   page: WorkspacePageDefinition;
 }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState(page.filters[0] ?? "Tous");
+  const [filter, setFilter] = useState("Tous");
+  const [sortBy, setSortBy] = useState("title-asc");
+  const [currentPage, setCurrentPage] = useState(1);
   const [records, setRecords] = useState<WorkspaceRecord[]>([]);
   const [profile, setProfile] = useState<{
     email: string;
@@ -250,6 +258,7 @@ function DataPage({
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [successMessage, setSuccessMessage] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [selectedRecord, setSelectedRecord] = useState<WorkspaceRecord | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -285,7 +294,7 @@ function DataPage({
   const action = pageAction(page.slug, workspace.role);
   const filteredRecords = useMemo(() => {
     const term = query.trim().toLocaleLowerCase("fr");
-    const showAll = /^(tous|toutes|tout le catalogue)$/i.test(filter);
+    const showAll = filter === "Tous";
     return records.filter((record) => {
       const matchesQuery =
         !term ||
@@ -293,18 +302,40 @@ function DataPage({
           .join(" ")
           .toLocaleLowerCase("fr")
           .includes(term);
-      const matchesFilter =
-        showAll ||
-        [record.title, record.detail, record.status, record.category, record.date].some((value) =>
-          value.toLocaleLowerCase("fr").includes(filter.toLocaleLowerCase("fr")),
-        );
+      const matchesFilter = showAll || record.status === filter || record.category === filter;
       return matchesQuery && matchesFilter;
     });
   }, [filter, records, query]);
 
+  const filterOptions = useMemo(
+    () => [
+      "Tous",
+      ...new Set(records.flatMap((record) => [record.status, record.category]).filter(Boolean)),
+    ],
+    [records],
+  );
+  const sortedRecords = useMemo(() => {
+    const [field, direction] = sortBy.split("-");
+    return [...filteredRecords].sort((first, second) => {
+      const firstValue = field === "status" ? first.status : first.title;
+      const secondValue = field === "status" ? second.status : second.title;
+      const result = firstValue.localeCompare(secondValue, "fr", { sensitivity: "base", numeric: true });
+      return direction === "desc" ? -result : result;
+    });
+  }, [filteredRecords, sortBy]);
+  const pageSize = 10;
+  const pageCount = Math.ceil(sortedRecords.length / pageSize);
+  const visiblePage = Math.min(currentPage, Math.max(pageCount, 1));
+  const visibleRecords = sortedRecords.slice((visiblePage - 1) * pageSize, visiblePage * pageSize);
+
   return (
     <main className="flex flex-col gap-6 px-4 py-4 pb-24 md:px-6 md:py-6 md:pb-8 xl:p-8">
       <PageHeading title={page.title} description={page.description} />
+      {successMessage ? (
+        <p role="status" className="rounded-lg border border-[#cce8dc] bg-[#eaf6f1] px-4 py-3 text-[11px] font-medium text-[#237b63]">
+          {successMessage}
+        </p>
+      ) : null}
 
       {page.slug === "profile" ? <ProfileCard workspace={workspace} profile={profile} /> : null}
 
@@ -314,7 +345,10 @@ function DataPage({
             <Icon name="search" width={18} height={18} alt="" />
             <input
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setCurrentPage(1);
+              }}
               placeholder={page.searchPlaceholder}
               className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-[#738099]"
               aria-label={page.searchPlaceholder}
@@ -325,18 +359,36 @@ function DataPage({
             <select
               id={`${page.slug}-filter`}
               value={filter}
-              onChange={(event) => setFilter(event.target.value)}
+              onChange={(event) => {
+                setFilter(event.target.value);
+                setCurrentPage(1);
+              }}
               className="h-10 min-w-[145px] rounded-lg border border-[#e5e9f1] bg-white px-3 text-[12px] text-[#202d46] outline-none focus:border-[#4a55d4]"
             >
-              {page.filters.map((option) => (
+              {filterOptions.map((option) => (
                 <option key={option} value={option}>{option}</option>
               ))}
+            </select>
+            <label className="sr-only" htmlFor={`${page.slug}-sort`}>Trier les résultats</label>
+            <select
+              id={`${page.slug}-sort`}
+              value={sortBy}
+              onChange={(event) => {
+                setSortBy(event.target.value);
+                setCurrentPage(1);
+              }}
+              className="h-10 min-w-[130px] rounded-lg border border-[#e5e9f1] bg-white px-3 text-[12px] text-[#202d46] outline-none focus:border-[#4a55d4]"
+            >
+              <option value="title-asc">Titre · A à Z</option>
+              <option value="title-desc">Titre · Z à A</option>
+              <option value="status-asc">État · A à Z</option>
             </select>
             {action ? (
               <button
                 type="button"
                 onClick={() => {
                   setLoadError("");
+                  setSuccessMessage("");
                   setFormOpen(true);
                 }}
                 className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#4a55d4] px-3.5 text-[12px] font-semibold text-white hover:bg-[#3f49bd]"
@@ -359,7 +411,7 @@ function DataPage({
               Réessayer
             </button>
           </div>
-        ) : filteredRecords.length > 0 ? (
+        ) : sortedRecords.length > 0 ? (
           <>
             <div className="hidden overflow-x-auto md:block">
               <table className="w-full min-w-[620px] border-collapse text-left">
@@ -374,7 +426,7 @@ function DataPage({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredRecords.map((record) => (
+                  {visibleRecords.map((record) => (
                     <tr key={record.id ?? `${record.title}-${record.date}`} className="border-t border-[#e5e9f1]">
                       <td className="px-5 py-4 align-top">
                         <p className="text-[12px] font-semibold">{record.title}</p>
@@ -413,7 +465,7 @@ function DataPage({
               </table>
             </div>
             <ul className="divide-y divide-[#e5e9f1] md:hidden">
-              {filteredRecords.map((record) => (
+              {visibleRecords.map((record) => (
                 <li key={record.id ?? `${record.title}-${record.date}`} className="p-4">
                   <div className="flex items-start justify-between gap-3">
                     <h2 className="text-[13px] font-semibold">{record.title}</h2>
@@ -446,9 +498,34 @@ function DataPage({
                 </li>
               ))}
             </ul>
-            <p className="border-t border-[#e5e9f1] px-5 py-3 text-[10px] text-[#738099]">
-              {filteredRecords.length} résultat{filteredRecords.length === 1 ? "" : "s"} · Données synchronisées
-            </p>
+            <div className="flex flex-col gap-3 border-t border-[#e5e9f1] px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-[10px] text-[#738099]">
+                {sortedRecords.length === 0 ? 0 : (visiblePage - 1) * pageSize + 1}–{Math.min(visiblePage * pageSize, sortedRecords.length)} sur {sortedRecords.length} résultat{sortedRecords.length === 1 ? "" : "s"} · Données synchronisées
+              </p>
+              {pageCount > 1 ? (
+                <nav aria-label="Pagination des résultats" className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={visiblePage === 1}
+                    onClick={() => setCurrentPage((value) => Math.max(1, value - 1))}
+                    className="rounded-md border border-[#e5e9f1] px-2.5 py-1.5 text-[11px] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Précédent
+                  </button>
+                  <span aria-live="polite" className="text-[10px] text-[#738099]">
+                    Page {visiblePage} sur {pageCount}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={visiblePage === pageCount}
+                    onClick={() => setCurrentPage((value) => Math.min(pageCount, value + 1))}
+                    className="rounded-md border border-[#e5e9f1] px-2.5 py-1.5 text-[11px] disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Suivant
+                  </button>
+                </nav>
+              ) : null}
+            </div>
           </>
         ) : (
           <div className="flex min-h-[190px] flex-col items-center justify-center px-5 py-10 text-center">
@@ -461,7 +538,7 @@ function DataPage({
             </p>
             <button
               type="button"
-              onClick={() => { setQuery(""); setFilter(page.filters[0] ?? "Tous"); }}
+              onClick={() => { setQuery(""); setFilter("Tous"); setCurrentPage(1); }}
               className="mt-3 rounded-lg px-3 py-2 text-[11px] font-semibold text-[#4a55d4] hover:bg-[#eef0ff]"
             >
               Effacer les filtres
@@ -477,6 +554,20 @@ function DataPage({
             <div><dt className="text-[10px] font-semibold uppercase text-[#738099]">Date</dt><dd className="mt-1">{selectedRecord.date}</dd></div>
             <div><dt className="text-[10px] font-semibold uppercase text-[#738099]">État</dt><dd className="mt-1">{selectedRecord.status}</dd></div>
           </dl>
+          {page.slug === "evenements" &&
+          (workspace.role === "department" || workspace.role === "director") &&
+          selectedRecord.status === "PENDING" &&
+          selectedRecord.id ? (
+            <EventReviewActions
+              eventId={selectedRecord.id}
+              onUpdated={() => {
+                setSelectedRecord(null);
+                setSuccessMessage("La décision a été enregistrée.");
+                setLoading(true);
+                setRefreshKey((value) => value + 1);
+              }}
+            />
+          ) : null}
           {page.slug === "offres" && workspace.role === "student" && selectedRecord.id ? (
             <OfferApplication
               offerId={selectedRecord.id}
@@ -494,9 +585,12 @@ function DataPage({
           title={action ?? "Nouvelle demande"}
           resource={page.slug}
           role={workspace.role}
+          accountName={workspace.account.name}
           records={records}
+          profile={profile}
           onCreated={() => {
             setFormOpen(false);
+            setSuccessMessage("L’opération a été enregistrée.");
             setLoading(true);
             setRefreshKey((value) => value + 1);
           }}
@@ -504,6 +598,58 @@ function DataPage({
         />
       ) : null}
     </main>
+  );
+}
+
+function EventReviewActions({
+  eventId,
+  onUpdated,
+}: {
+  eventId: string;
+  onUpdated: () => void;
+}) {
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
+  async function decide(status: "PUBLISHED" | "REJECTED") {
+    setError("");
+    setSubmitting(true);
+    try {
+      const response = await fetch("/api/portal/evenements", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: eventId, status }),
+      });
+      const result = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Impossible d’enregistrer la décision.");
+      onUpdated();
+    } catch (decisionError) {
+      setError(decisionError instanceof Error ? decisionError.message : "Impossible d’enregistrer la décision.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <div className="mt-5 flex flex-wrap items-center gap-2">
+      {error ? <p role="alert" className="w-full text-[11px] text-[#a33c36]">{error}</p> : null}
+      <button
+        type="button"
+        disabled={submitting}
+        onClick={() => void decide("PUBLISHED")}
+        className="rounded-lg bg-[#4a55d4] px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-50"
+      >
+        Publier
+      </button>
+      <button
+        type="button"
+        disabled={submitting}
+        onClick={() => void decide("REJECTED")}
+        className="rounded-lg border border-[#e5e9f1] px-3 py-2 text-[11px] font-semibold text-[#202d46] disabled:opacity-50"
+      >
+        Refuser
+      </button>
+    </div>
   );
 }
 
@@ -562,14 +708,18 @@ function RequestDialog({
   title,
   resource,
   role,
+  accountName,
   records,
+  profile,
   onClose,
   onCreated,
 }: {
   title: string;
   resource: string;
   role: WorkspaceDefinition["role"];
+  accountName: string;
   records: WorkspaceRecord[];
+  profile: { email: string; phone: string | null; address: string | null; department: string } | null;
   onClose: () => void;
   onCreated: () => void;
 }) {
@@ -594,10 +744,13 @@ function RequestDialog({
             ? ["cours", "equipe"]
             : resource === "inscriptions"
               ? ["cours", "etudiants"]
-          : ["cours", "examens", "departements"].filter((item) =>
-              (resource === "emploi-du-temps" || resource === "examens" || resource === "cours") &&
-              (item !== "departements" || role === "director"),
-            );
+              : resource === "emploi-du-temps"
+                ? ["cours", "groupes", "salles"]
+                : resource === "examens"
+                  ? ["cours", "salles"]
+                  : resource === "cours"
+                    ? ["equipe", ...(role === "director" ? ["departements"] : [])]
+                    : [];
     if (!optionResources.length) return;
 
     Promise.all(
@@ -641,116 +794,138 @@ function RequestDialog({
     event.preventDefault();
     setError("");
     setSubmitting(true);
-    const fields = new FormData(event.currentTarget);
-    const value = (key: string) => String(fields.get(key) ?? "").trim();
-    const dateValue = (key: string) => new Date(value(key)).toISOString();
-    let endpoint = resource;
-    let method = "POST";
-    let body: Record<string, unknown> = {};
+    try {
+      const fields = new FormData(event.currentTarget);
+      const value = (key: string) => String(fields.get(key) ?? "").trim();
+      const dateValue = (key: string) => {
+        const raw = value(key);
+        const date = new Date(raw);
+        if (!raw || Number.isNaN(date.getTime())) {
+          throw new Error("Veuillez saisir une date et une heure valides.");
+        }
+        return date.toISOString();
+      };
+      let endpoint = resource;
+      let method = "POST";
+      let body: Record<string, unknown> = {};
 
-    if (resource === "profile") {
-      method = "PATCH";
-      body = { name: value("name"), phone: value("phone") || null, address: value("address") || null };
-    } else if (resource === "absences") {
-      if (role === "professor") {
-        const absentIds = new Set(fields.getAll("absentStudentIds").map(String));
+      if (resource === "profile") {
+        method = "PATCH";
+        body = { name: value("name"), phone: value("phone") || null, address: value("address") || null };
+      } else if (resource === "absences") {
+        if (role === "professor") {
+          const absentIds = new Set(fields.getAll("absentStudentIds").map(String));
+          body = {
+            courseId: value("courseId"),
+            startsAt: dateValue("startsAt"),
+            topic: value("topic"),
+            entries: roster.map((student) => ({
+              studentId: student.id ?? "",
+              status: absentIds.has(student.id ?? "") ? "ABSENT" : "PRESENT",
+            })),
+          };
+        } else {
+          body = { attendanceRecordId: value("attendanceRecordId"), details: value("details") };
+        }
+      } else if (resource === "messagerie") {
+        body = { recipientId: value("recipientId"), subject: value("title"), body: value("details") };
+      } else if (resource === "evenements") {
+        body = { title: value("title"), details: value("details"), location: value("location"), startsAt: dateValue("startsAt") };
+      } else if (resource === "offres") {
+        body = {
+          title: value("title"),
+          company: value("company"),
+          description: value("details"),
+          location: value("location"),
+          offerType: value("offerType"),
+          ...(value("deadline") ? { deadline: dateValue("deadline") } : {}),
+        };
+      } else if (resource === "documents" && role === "professor") {
         body = {
           courseId: value("courseId"),
-          startsAt: dateValue("startsAt"),
-          topic: value("topic"),
-          entries: roster.map((student) => ({
-            studentId: student.id ?? "",
-            status: absentIds.has(student.id ?? "") ? "ABSENT" : "PRESENT",
-          })),
+          title: value("title"),
+          details: value("details"),
+          url: value("url"),
+          mediaType: value("mediaType"),
         };
-      } else {
-        body = { attendanceRecordId: value("attendanceRecordId"), details: value("details") };
-      }
-    } else if (resource === "messagerie") {
-      body = { recipientId: value("recipientId"), subject: value("title"), body: value("details") };
-    } else if (resource === "evenements") {
-      body = { title: value("title"), details: value("details"), location: value("location"), startsAt: dateValue("startsAt") };
-    } else if (resource === "offres") {
-      body = {
-        title: value("title"),
-        company: value("company"),
-        description: value("details"),
-        location: value("location"),
-        offerType: value("offerType"),
-        ...(value("deadline") ? { deadline: dateValue("deadline") } : {}),
-      };
-    } else if (resource === "documents" && role === "professor") {
-      body = {
-        courseId: value("courseId"),
-        title: value("title"),
-        details: value("details"),
-        url: value("url"),
-        mediaType: value("mediaType"),
-      };
-    } else if (resource === "bibliotheque") {
-      body = { itemId: value("itemId") };
-    } else if (resource === "notes") {
-      if (role === "professor") {
+      } else if (resource === "bibliotheque") {
+        body = { itemId: value("itemId") };
+      } else if (resource === "notes") {
+        if (role === "professor") {
+          body = {
+            courseId: value("courseId"),
+            studentId: value("studentId"),
+            examId: value("examId"),
+            value: Number(value("grade")),
+            maxValue: Number(value("maxValue") || 20),
+            coefficient: Number(value("coefficient") || 1),
+            comment: value("details"),
+          };
+        } else {
+          method = "PATCH";
+          body = { id: value("id"), published: true };
+        }
+      } else if (resource === "examens") {
+        body = {
+          courseId: value("courseId"),
+          title: value("title"),
+          type: value("type"),
+          startsAt: dateValue("startsAt"),
+          durationMin: Number(value("durationMin")),
+          ...(value("roomId") ? { roomId: value("roomId") } : {}),
+        };
+      } else if (resource === "cours") {
+        body = {
+          code: value("code"),
+          title: value("title"),
+          credits: Number(value("credits")),
+          semester: Number(value("semester")),
+          academicYear: value("academicYear"),
+          program: value("program"),
+          ...(value("departmentId") ? { departmentId: value("departmentId") } : {}),
+          ...(value("professorId") ? { professorId: value("professorId") } : {}),
+        };
+      } else if (resource === "emploi-du-temps") {
+        body = {
+          courseId: value("courseId"),
+          weekday: Number(value("weekday")),
+          startsAt: value("startsAt"),
+          endsAt: value("endsAt"),
+          ...(value("groupId") ? { groupId: value("groupId") } : {}),
+          ...(value("roomId") ? { roomId: value("roomId") } : {}),
+        };
+      } else if (resource === "departements") {
+        body = { code: value("code"), name: value("name"), description: value("details") };
+      } else if (resource === "equipe") {
+        body = { courseId: value("courseId"), professorId: value("professorId") };
+      } else if (resource === "inscriptions") {
         body = {
           courseId: value("courseId"),
           studentId: value("studentId"),
-          examId: value("examId"),
-          value: Number(value("grade")),
-          maxValue: Number(value("maxValue") || 20),
-          coefficient: Number(value("coefficient") || 1),
-          comment: value("details"),
+          academicYear: value("academicYear"),
+          groupName: value("groupName"),
+        };
+      } else if (resource === "validations") {
+        method = "PATCH";
+        body = { id: value("id"), status: value("status"), decisionNote: value("details") };
+      } else if (resource === "applications" && role !== "student") {
+        method = "PATCH";
+        body = { id: value("id"), status: value("status") };
+      } else if (resource === "reclamations" && role !== "student") {
+        method = "PATCH";
+        body = { id: value("id"), status: value("status"), resolution: value("details") };
+      } else if (resource === "etudiants" && role === "professor") {
+        endpoint = "student-issues";
+        body = {
+          studentId: value("studentId"),
+          title: value("title"),
+          details: value("details"),
         };
       } else {
-        method = "PATCH";
-        body = { id: value("id"), published: true };
+        if (resource === "gestion-academique") endpoint = "annonces";
+        body = { title: value("title"), details: value("details") };
       }
-    } else if (resource === "examens") {
-      body = {
-        courseId: value("courseId"),
-        title: value("title"),
-        type: value("type"),
-        startsAt: dateValue("startsAt"),
-        durationMin: Number(value("durationMin")),
-      };
-    } else if (resource === "cours") {
-      body = {
-        code: value("code"),
-        title: value("title"),
-        credits: Number(value("credits")),
-        semester: Number(value("semester")),
-        academicYear: value("academicYear"),
-        program: value("program"),
-        ...(value("departmentId") ? { departmentId: value("departmentId") } : {}),
-        ...(value("professorId") ? { professorId: value("professorId") } : {}),
-      };
-    } else if (resource === "emploi-du-temps") {
-      body = {
-        courseId: value("courseId"),
-        weekday: Number(value("weekday")),
-        startsAt: value("startsAt"),
-        endsAt: value("endsAt"),
-        groupName: value("groupName"),
-      };
-    } else if (resource === "departements") {
-      body = { code: value("code"), name: value("name"), description: value("details") };
-    } else if (resource === "equipe") {
-      body = { courseId: value("courseId"), professorId: value("professorId") };
-    } else if (resource === "inscriptions") {
-      body = {
-        courseId: value("courseId"),
-        studentId: value("studentId"),
-        academicYear: value("academicYear"),
-        groupName: value("groupName"),
-      };
-    } else if (resource === "validations") {
-      method = "PATCH";
-      body = { id: value("id"), status: value("status"), decisionNote: value("details") };
-    } else {
-      if (resource === "gestion-academique") endpoint = "annonces";
-      body = { title: value("title"), details: value("details") };
-    }
 
-    try {
       const response = await fetch(`/api/portal/${endpoint}`, {
         method,
         headers: { "Content-Type": "application/json" },
@@ -779,10 +954,17 @@ function RequestDialog({
       </select>
     </label>
   );
-  const showText = (name: string, label: string, placeholder = "", type = "text", required = true) => (
+  const showText = (
+    name: string,
+    label: string,
+    placeholder = "",
+    type = "text",
+    required = true,
+    defaultValue?: string,
+  ) => (
     <label key={name} className={labelClass}>
       {label}
-      <input name={name} required={required} type={type} step={type === "number" ? "any" : undefined} placeholder={placeholder} className={textInputClass} />
+      <input name={name} required={required} type={type} step={type === "number" ? "any" : undefined} placeholder={placeholder} defaultValue={defaultValue} className={textInputClass} />
     </label>
   );
   const showDetails = (label = "Message") => (
@@ -797,9 +979,9 @@ function RequestDialog({
       <form className="flex max-h-[75vh] flex-col gap-3 overflow-y-auto" onSubmit={submit}>
         {resource === "profile" ? (
           <>
-            {showText("name", "Nom complet")}
-            {showText("phone", "Téléphone", "+216 …", "tel", false)}
-            {showText("address", "Adresse", "Adresse de résidence", "text", false)}
+            {showText("name", "Nom complet", "", "text", true, accountName)}
+            {showText("phone", "Téléphone", "+216 …", "tel", false, profile?.phone ?? "")}
+            {showText("address", "Adresse", "Adresse de résidence", "text", false, profile?.address ?? "")}
           </>
         ) : resource === "absences" && role === "professor" ? (
           <>
@@ -841,6 +1023,12 @@ function RequestDialog({
           <>
             {showSelect("attendanceRecordId", "Absence à justifier", records.filter((item) => item.status === "À justifier"))}
             {showDetails("Motif et précisions")}
+          </>
+        ) : resource === "etudiants" && role === "professor" ? (
+          <>
+            {showSelect("studentId", "Étudiant concerné", records)}
+            {showText("title", "Objet du signalement", "Ex. Erreur sur le dossier administratif")}
+            {showDetails("Informations à vérifier")}
           </>
         ) : resource === "messagerie" ? (
           <>
@@ -886,7 +1074,7 @@ function RequestDialog({
           </>
         ) : resource === "notes" ? (
           <>
-            {showSelect("id", "Note à valider", records.filter((item) => item.status !== "Publié"))}
+            {showSelect("id", "Note à valider", records.filter((item) => item.status === "À valider"))}
             <p className="text-[10px] leading-[1.6] text-[#738099]">La validation rendra cette note visible à l’étudiant.</p>
           </>
         ) : resource === "examens" ? (
@@ -896,6 +1084,7 @@ function RequestDialog({
             {showText("type", "Type d’évaluation")}
             {showText("startsAt", "Date et heure", "", "datetime-local")}
             {showText("durationMin", "Durée en minutes", "90", "number")}
+            {showSelect("roomId", "Salle (facultative)", optionsFor("salles"), false)}
           </>
         ) : resource === "cours" ? (
           <>
@@ -906,7 +1095,7 @@ function RequestDialog({
             {showText("academicYear", "Année universitaire", "2026-2027")}
             {showText("program", "Filière")}
             {role === "director" ? showSelect("departmentId", "Département", optionsFor("departements")) : null}
-            {showText("professorId", "Identifiant enseignant (facultatif)", "", "text", false)}
+            {showSelect("professorId", "Enseignant (facultatif)", optionsFor("equipe").filter((item) => item.status === "Enseignant"), false)}
           </>
         ) : resource === "emploi-du-temps" ? (
           <>
@@ -914,7 +1103,8 @@ function RequestDialog({
             {showText("weekday", "Jour (1 = lundi, 5 = vendredi)", "1", "number")}
             {showText("startsAt", "Heure de début", "", "time")}
             {showText("endsAt", "Heure de fin", "", "time")}
-            {showText("groupName", "Groupe", "", "text", false)}
+            {showSelect("groupId", "Groupe (facultatif)", optionsFor("groupes"), false)}
+            {showSelect("roomId", "Salle (facultative)", optionsFor("salles"), false)}
           </>
         ) : resource === "departements" ? (
           <>
@@ -934,12 +1124,41 @@ function RequestDialog({
             {showText("academicYear", "Année universitaire", "2026-2027")}
             {showText("groupName", "Groupe", "", "text", false)}
           </>
-        ) : resource === "validations" ? (
+        ) : resource === "applications" && role !== "student" ? (
           <>
-            {showSelect("id", "Demande à traiter", records)}
+            {showSelect("id", "Candidature à traiter", records.filter((item) => ["Soumise", "En cours"].includes(item.status)))}
             <label className={labelClass}>
               Décision
-              <select name="status" required className={textInputClass} defaultValue="IN_REVIEW">
+              <select name="status" required className={textInputClass} defaultValue="">
+                <option value="" disabled>Choisir une décision…</option>
+                <option value="IN_REVIEW">Placer en cours d’examen</option>
+                <option value="ACCEPTED">Accepter</option>
+                <option value="REJECTED">Refuser</option>
+              </select>
+            </label>
+          </>
+        ) : resource === "reclamations" && role !== "student" ? (
+          <>
+            {showSelect("id", "Réclamation à traiter", records.filter((item) => ["En attente", "En cours d’examen", "À compléter"].includes(item.status)))}
+            <label className={labelClass}>
+              Décision
+              <select name="status" required className={textInputClass} defaultValue="">
+                <option value="" disabled>Choisir une décision…</option>
+                <option value="IN_REVIEW">En cours d’examen</option>
+                <option value="APPROVED">Résolue</option>
+                <option value="REJECTED">Rejetée</option>
+                <option value="NEEDS_INFO">Informations complémentaires</option>
+              </select>
+            </label>
+            {showDetails("Réponse au demandeur")}
+          </>
+        ) : resource === "validations" ? (
+          <>
+            {showSelect("id", "Demande à traiter", records.filter((item) => ["En attente", "En cours d’examen", "À compléter"].includes(item.status)))}
+            <label className={labelClass}>
+              Décision
+              <select name="status" required className={textInputClass} defaultValue="">
+                <option value="" disabled>Choisir une décision…</option>
                 <option value="IN_REVIEW">En cours d’examen</option>
                 <option value="APPROVED">Approuver</option>
                 <option value="REJECTED">Refuser</option>

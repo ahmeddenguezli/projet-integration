@@ -27,7 +27,7 @@ export async function createSession(userId: string) {
   });
 }
 
-export async function getCurrentSession() {
+async function loadCurrentSession(allowPasswordChange: boolean) {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE)?.value;
   if (!token) return null;
@@ -45,8 +45,22 @@ export async function getCurrentSession() {
     cookieStore.delete(SESSION_COOKIE);
     return null;
   }
+  if (!session.user.isActive) {
+    await prisma.session.deleteMany({ where: { userId: session.userId } });
+    cookieStore.delete(SESSION_COOKIE);
+    return null;
+  }
+  if (session.user.mustChangePassword && !allowPasswordChange) return null;
 
   return session;
+}
+
+export function getCurrentSession() {
+  return loadCurrentSession(false);
+}
+
+export function getSessionForPasswordChange() {
+  return loadCurrentSession(true);
 }
 
 export async function requireSession() {

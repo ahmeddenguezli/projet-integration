@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Role } from "@prisma/client";
 import { ApiError } from "../lib/api-response";
-import { assertDepartmentScope, courseScope } from "../lib/authorization";
+import {
+  assertDepartmentScope,
+  canCreateAccountRole,
+  canManageUser,
+  courseScope,
+} from "../lib/authorization";
 
 const departmentId = "11111111-1111-4111-8111-111111111111";
 
@@ -38,5 +43,41 @@ test("only directors can access institution-wide department data", () => {
   assert.throws(
     () => assertDepartmentScope(principal(Role.STUDENT, "student-id", departmentId), departmentId),
     (error: unknown) => error instanceof ApiError && error.status === 403,
+  );
+});
+
+test("account creation cannot escalate roles", () => {
+  assert.equal(canCreateAccountRole(Role.DIRECTOR, Role.DEPARTMENT_HEAD), true);
+  assert.equal(canCreateAccountRole(Role.DIRECTOR, Role.DIRECTOR), false);
+  assert.equal(canCreateAccountRole(Role.DEPARTMENT_HEAD, Role.STUDENT), true);
+  assert.equal(canCreateAccountRole(Role.DEPARTMENT_HEAD, Role.DEPARTMENT_HEAD), false);
+  assert.equal(canCreateAccountRole(Role.PROFESSOR, Role.STUDENT), false);
+});
+
+test("account management is department-scoped and protects self and director accounts", () => {
+  const head = principal(Role.DEPARTMENT_HEAD, "head-id", departmentId);
+  assert.equal(
+    canManageUser(head, { id: "student-id", role: Role.STUDENT, departmentId }),
+    true,
+  );
+  assert.equal(
+    canManageUser(head, { id: "other-student", role: Role.STUDENT, departmentId: "other-department" }),
+    false,
+  );
+  assert.equal(
+    canManageUser(head, { id: "other-head", role: Role.DEPARTMENT_HEAD, departmentId }),
+    false,
+  );
+  assert.equal(
+    canManageUser(head, { id: "head-id", role: Role.DEPARTMENT_HEAD, departmentId }),
+    false,
+  );
+  assert.equal(
+    canManageUser(principal(Role.DIRECTOR, "director-id", null), {
+      id: "other-director",
+      role: Role.DIRECTOR,
+      departmentId: null,
+    }),
+    false,
   );
 });
