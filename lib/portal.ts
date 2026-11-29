@@ -30,7 +30,10 @@ export type IconName =
   | "nav-home"
   | "nav-planning"
   | "nav-services"
-  | "nav-profile";
+  | "nav-profile"
+  | "megaphone-nav"
+  | "building"
+  | "check";
 
 export type NavItem = {
   label: string;

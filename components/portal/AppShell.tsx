@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { useMemo, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/portal/Icon";
 import { searchStudentCatalog } from "@/lib/student";
 import type {
@@ -18,7 +18,17 @@ type AppShellProps = {
   rail: NavItem[];
   help: HelpCard;
   context: PortalContext;
+  profileHref?: string;
   children: React.ReactNode;
+};
+
+type NotificationRecord = {
+  id: string;
+  title: string;
+  detail: string;
+  date: string;
+  status: string;
+  href?: string;
 };
 
 function isCurrent(pathname: string, href: string) {
@@ -32,22 +42,128 @@ export function AppShell({
   rail,
   help,
   context,
+  profileHref = "/profil",
   children,
 }: AppShellProps) {
   const pathname = usePathname();
+  const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const results = useMemo(() => searchStudentCatalog(query).slice(0, 8), [query]);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsError, setNotificationsError] = useState("");
+  const [logoutError, setLogoutError] = useState("");
+  const headerMenusRef = useRef<HTMLDivElement>(null);
+  const results = useMemo(() => {
+    if (account.role === "Étudiante") return searchStudentCatalog(query).slice(0, 8);
+    const term = query.trim().toLocaleLowerCase("fr");
+    if (!term) return [];
+    return nav
+      .filter((item) => item.label.toLocaleLowerCase("fr").includes(term))
+      .slice(0, 8)
+      .map((item) => ({ label: item.label, href: item.href, group: "Navigation" }));
+  }, [account.role, nav, query]);
+
+  useEffect(() => {
+    function handlePointerDown(event: PointerEvent) {
+      if (event.target instanceof Node && !headerMenusRef.current?.contains(event.target)) {
+        setNotificationsOpen(false);
+        setAccountMenuOpen(false);
+      }
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setNotificationsOpen(false);
+        setAccountMenuOpen(false);
+      }
+    }
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
+
+  const announcementsHref =
+    nav.find((item) => /annonce/i.test(item.label))?.href ?? context.linkHref;
+  const homeHref = nav[0]?.href ?? "/";
+  const planningHref =
+    nav.find((item) => /planning|emploi du temps|calendrier académique/i.test(item.label))?.href ??
+    "/emploi-du-temps";
+  const hasUnreadNotifications = notifications.some((item) => item.status === "Non lu");
+
+  useEffect(() => {
+    if (!notificationsOpen) return;
+    let active = true;
+
+    fetch("/api/portal/notifications", { cache: "no-store" })
+      .then(async (response) => {
+        const result = (await response.json()) as { records?: NotificationRecord[]; error?: string };
+        if (!response.ok) throw new Error(result.error ?? "Impossible de charger les notifications.");
+        if (active) setNotifications(result.records ?? []);
+      })
+      .catch(() => {
+        if (active) setNotificationsError("Les notifications ne sont pas disponibles.");
+      })
+      .finally(() => {
+        if (active) setNotificationsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [notificationsOpen]);
+
+  async function markNotificationRead(notification: NotificationRecord) {
+    if (notification.status !== "Non lu") return;
+    try {
+      const response = await fetch("/api/portal/notifications", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: notification.id }),
+      });
+      if (!response.ok) throw new Error("Échec de mise à jour.");
+      setNotifications((current) =>
+        current.map((item) => item.id === notification.id ? { ...item, status: "Lu" } : item),
+      );
+    } catch {
+      setNotificationsError("Impossible de marquer cette notification comme lue.");
+    }
+  }
+
+  async function logout() {
+    setLogoutError("");
+    try {
+      const response = await fetch("/api/auth/logout", { method: "POST" });
+      if (!response.ok) {
+        setLogoutError("La déconnexion n’a pas abouti. Réessayez.");
+        return;
+      }
+    } catch {
+      setLogoutError("La déconnexion n’a pas abouti. Réessayez.");
+      return;
+    }
+    router.replace("/connexion");
+    router.refresh();
+  }
+
+  const servicesActive =
+    pathname !== homeHref && pathname !== planningHref && pathname !== profileHref;
 
   return (
     <div className="min-h-screen bg-[#f3f5fa] text-[#202d46]">
       <header className="border-b border-[#e5e9f1] bg-white">
-        <div className="flex items-center gap-4 px-4 py-4 xl:gap-9 xl:px-6">
+        <div className="flex items-center gap-2 px-3 py-3.5 sm:gap-4 sm:px-4 sm:py-4 xl:gap-9 xl:px-6">
           <Link href="/" className="flex shrink-0 items-center gap-2.5">
             <span className="flex size-[34px] items-center justify-center rounded-lg bg-[#4a55d4]">
               <Icon name="graduation-cap" width={23} height={23} alt="" />
             </span>
-            <span className="text-[20px] font-bold text-[#152449]">ISET Space</span>
+            <span className="text-[18px] font-bold text-[#152449] sm:text-[20px]">ISET Space</span>
           </Link>
 
           <div className="relative hidden min-w-0 flex-1 md:block">
@@ -59,42 +175,144 @@ export function AppShell({
             />
           </div>
 
-          <div className="ml-auto flex items-center gap-4 xl:gap-9">
-            <p className="flex items-center gap-1.5 text-[12px]">
-              <Icon name="sun" width={19} height={19} alt="" />
-              <span className="font-semibold">24°</span>
-              <span className="hidden text-[#738099] xl:inline">Radès</span>
-            </p>
-            <span className="relative flex h-[30px] w-7 items-center justify-center" title="Notifications — connexion au serveur requise">
-              <Icon name="bell" width={20} height={20} alt="Notifications" />
-              <span className="absolute top-[3px] left-[19px] size-1.5 rounded-full bg-[#4a55d4]" />
-            </span>
-            <span className="flex size-9 items-center justify-center rounded-full bg-[#eef0ff] text-[12px] font-bold text-[#4a55d4]">
-              {account.initials}
-            </span>
-            <p className="hidden leading-[1.5] xl:block">
-              <span className="block text-[12px] font-semibold">{account.name}</span>
-              <span className="block text-[11px] text-[#738099]">{account.role}</span>
-            </p>
+          <div ref={headerMenusRef} className="relative ml-auto flex items-center gap-2 sm:gap-4 xl:gap-9">
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="Ouvrir les notifications"
+                aria-expanded={notificationsOpen}
+                aria-controls="notifications-menu"
+                onClick={() => {
+                  if (!notificationsOpen) {
+                    setNotificationsLoading(true);
+                    setNotificationsError("");
+                  }
+                  setNotificationsOpen((open) => !open);
+                  setAccountMenuOpen(false);
+                }}
+                className={`relative flex size-9 items-center justify-center rounded-lg transition-colors hover:bg-[#f3f5fa] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4a55d4] ${notificationsOpen ? "bg-[#eef0ff]" : ""}`}
+              >
+                <Icon name="bell" width={20} height={20} alt="" />
+                {hasUnreadNotifications ? <span className="absolute right-[7px] top-[7px] size-1.5 rounded-full bg-[#4a55d4]" /> : null}
+              </button>
+              {notificationsOpen ? (
+                <section
+                  id="notifications-menu"
+                  aria-label="Notifications"
+                  className="absolute right-0 top-[calc(100%+12px)] z-40 w-80 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-[#e5e9f1] bg-white shadow-xl"
+                >
+                  <div className="flex items-center justify-between border-b border-[#e5e9f1] px-4 py-3">
+                    <div>
+                      <h2 className="text-[13px] font-semibold">Notifications</h2>
+                      <p className="mt-0.5 text-[10px] text-[#738099]">Informations récentes du campus</p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Fermer les notifications"
+                      onClick={() => setNotificationsOpen(false)}
+                      className="rounded-md px-2 py-1 text-[18px] leading-none text-[#738099] hover:bg-[#f3f5fa]"
+                    >
+                      ×
+                    </button>
+                  </div>
+                  {notificationsLoading ? (
+                    <p className="px-4 py-6 text-[12px] text-[#738099]">Chargement…</p>
+                  ) : notificationsError ? (
+                    <p role="alert" className="px-4 py-6 text-[12px] text-[#a33c36]">{notificationsError}</p>
+                  ) : notifications.length ? (
+                    <ul className="max-h-80 divide-y divide-[#e5e9f1] overflow-y-auto">
+                      {notifications.map((notification) => (
+                        <li key={notification.id}>
+                          <Link
+                            href={notification.href ?? announcementsHref}
+                            onClick={() => {
+                              void markNotificationRead(notification);
+                              setNotificationsOpen(false);
+                            }}
+                            className="block px-4 py-3 transition-colors hover:bg-[#f8f9fc]"
+                          >
+                            <span className="block text-[12px] font-semibold">{notification.title}</span>
+                            <span className="mt-1 block text-[10px] leading-[1.6] text-[#738099]">{notification.detail}</span>
+                            <span className="mt-1.5 block text-[10px] text-[#738099]">{notification.date}</span>
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="px-4 py-6 text-[12px] text-[#738099]">Aucune notification.</p>
+                  )}
+                </section>
+              ) : null}
+            </div>
+
+            <div className="relative">
+              <button
+                type="button"
+                aria-label={`Ouvrir les options du compte ${account.name}`}
+                aria-expanded={accountMenuOpen}
+                aria-controls="account-menu"
+                onClick={() => {
+                  setAccountMenuOpen((open) => !open);
+                  setNotificationsOpen(false);
+                }}
+                className="flex items-center gap-2 rounded-lg text-left transition-colors hover:bg-[#f8f9fc] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4a55d4] sm:pr-2"
+              >
+                <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[#eef0ff] text-[12px] font-bold text-[#4a55d4]">
+                  {account.initials}
+                </span>
+                <span className="hidden leading-[1.5] xl:block">
+                  <span className="block text-[12px] font-semibold">{account.name}</span>
+                  <span className="block text-[11px] text-[#738099]">{account.role}</span>
+                </span>
+              </button>
+              {accountMenuOpen ? (
+                <section
+                  id="account-menu"
+                  aria-label="Options du compte"
+                  className="absolute right-0 top-[calc(100%+12px)] z-40 w-64 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-[#e5e9f1] bg-white shadow-xl"
+                >
+                  <div className="border-b border-[#e5e9f1] px-4 py-3">
+                    <p className="text-[12px] font-semibold">{account.name}</p>
+                    <p className="mt-0.5 text-[10px] text-[#738099]">{account.role} · {account.campus}</p>
+                  </div>
+                  <Link
+                    href={profileHref}
+                    onClick={() => setAccountMenuOpen(false)}
+                    className="block px-4 py-3 text-[12px] font-semibold transition-colors hover:bg-[#f8f9fc] hover:text-[#4a55d4]"
+                  >
+                    Mon profil
+                  </Link>
+                  {logoutError ? <p role="alert" className="px-4 py-2 text-[11px] text-[#a33c36]">{logoutError}</p> : null}
+                  <button
+                    type="button"
+                    onClick={() => void logout()}
+                    className="w-full border-t border-[#e5e9f1] px-4 py-3 text-left text-[12px] font-semibold text-[#a33c36] transition-colors hover:bg-[#fff5f4]"
+                  >
+                    Se déconnecter
+                  </button>
+                </section>
+              ) : null}
+            </div>
           </div>
         </div>
-        <div className="px-4 pb-4 md:hidden">
+        <div className="px-3 pb-3.5 sm:px-4 md:hidden">
           <SearchField query={query} onChange={setQuery} results={results} />
         </div>
       </header>
 
       <div className="flex items-stretch">
-        <aside className="hidden w-[232px] shrink-0 flex-col gap-5 self-stretch bg-[#152449] px-4 pt-7 pb-6 xl:flex">
+        <aside className="hidden w-[232px] shrink-0 flex-col gap-5 self-stretch overflow-y-auto bg-[#152449] px-4 pt-7 pb-6 xl:flex">
           <SidebarBody
             account={account}
             nav={nav}
             help={help}
+            profileHref={profileHref}
             pathname={pathname}
             onNavigate={() => setMenuOpen(false)}
           />
         </aside>
 
-        <aside className="hidden w-[72px] shrink-0 flex-col items-center gap-5 self-stretch bg-[#152449] px-3 pt-7 pb-6 md:flex xl:hidden">
+        <aside className="hidden w-[72px] shrink-0 flex-col items-center gap-5 self-stretch overflow-y-auto bg-[#152449] px-3 pt-7 pb-6 md:flex xl:hidden">
           <span className="flex size-9 items-center justify-center rounded-full bg-[#eef0ff] text-[12px] font-bold text-[#4a55d4]">
             {account.initials}
           </span>
@@ -106,7 +324,8 @@ export function AppShell({
                   key={item.label}
                   href={item.href}
                   title={item.label}
-                  className={`flex h-11 items-center justify-center rounded-lg ${active ? "bg-[#4a55d4]" : ""}`}
+                  aria-current={active ? "page" : undefined}
+                  className={`flex h-11 items-center justify-center rounded-lg transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white ${active ? "bg-[#4a55d4] hover:bg-[#434ec7]" : ""}`}
                 >
                   <Icon name={item.icon} width={19} height={19} alt="" />
                 </Link>
@@ -115,9 +334,10 @@ export function AppShell({
           </nav>
           <div className="h-px w-12 bg-white/10" />
           <Link
-            href="/profil"
+            href={profileHref}
             title="Mon profil"
-            className="flex h-[45px] w-12 items-center justify-center rounded-lg"
+            aria-current={pathname === profileHref ? "page" : undefined}
+            className={`flex h-[45px] w-12 items-center justify-center rounded-lg transition-colors hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-white ${pathname === profileHref ? "bg-[#4a55d4]" : ""}`}
           >
             <Icon name="user" width={19} height={19} alt="" />
           </Link>
@@ -133,12 +353,14 @@ export function AppShell({
             </Link>
             <button
               type="button"
-              className="flex size-[19px] items-center justify-center"
+              className={`flex size-10 shrink-0 items-center justify-center rounded-xl border border-[#d9ddff] bg-[#eef0ff] shadow-sm transition-all hover:scale-105 hover:border-[#4a55d4] hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4a55d4] ${
+                menuOpen ? "border-[#4a55d4] bg-white ring-2 ring-[#4a55d4]/20" : ""
+              }`}
               aria-expanded={menuOpen}
               aria-label="Ouvrir le menu"
               onClick={() => setMenuOpen(true)}
             >
-              <Icon name="menu" width={19} height={19} alt="" />
+              <Icon name="menu" width={22} height={22} alt="" />
             </button>
           </div>
           {children}
@@ -149,10 +371,10 @@ export function AppShell({
         className="fixed inset-x-0 bottom-0 z-20 flex border-t border-[#e5e9f1] bg-white px-3 py-3.5 md:hidden"
         aria-label="Navigation mobile"
       >
-        <MobileTab href="/" label="Accueil" icon="nav-home" active={pathname === "/"} />
-        <MobileTab href="/#planning" label="Planning" icon="nav-planning" active={false} />
-        <MobileTab href="/#services" label="Services" icon="nav-services" active={false} />
-        <MobileTab href="/profil" label="Profil" icon="nav-profile" active={pathname === "/profil"} />
+        <MobileTab href={homeHref} label="Accueil" icon="nav-home" active={pathname === homeHref} />
+        <MobileTab href={planningHref} label="Planning" icon="nav-planning" active={pathname === planningHref} />
+        <MobileTab href={context.linkHref} label="Services" icon="nav-services" active={servicesActive} />
+        <MobileTab href={profileHref} label="Profil" icon="nav-profile" active={pathname === profileHref} />
       </nav>
 
       {menuOpen ? (
@@ -168,6 +390,7 @@ export function AppShell({
               account={account}
               nav={nav}
               help={help}
+              profileHref={profileHref}
               pathname={pathname}
               onNavigate={() => setMenuOpen(false)}
             />
@@ -182,12 +405,14 @@ function SidebarBody({
   account,
   nav,
   help,
+  profileHref,
   pathname,
   onNavigate,
 }: {
   account: Account;
   nav: NavItem[];
   help: HelpCard;
+  profileHref: string;
   pathname: string;
   onNavigate: () => void;
 }) {
@@ -204,10 +429,11 @@ function SidebarBody({
           <Link
             href={overview.href}
             onClick={onNavigate}
-            className={`flex items-center gap-[11px] rounded-lg p-3 text-[12px] font-semibold ${
+            aria-current={isCurrent(pathname, overview.href) ? "page" : undefined}
+            className={`flex items-center gap-[11px] rounded-lg p-3 text-[12px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
               isCurrent(pathname, overview.href)
-                ? "bg-[#4a55d4] text-white"
-                : "text-[#b8c3df]"
+                ? "bg-[#4a55d4] text-white hover:bg-[#434ec7]"
+                : "text-[#b8c3df] hover:bg-white/10 hover:text-white"
             }`}
           >
             <Icon name={overview.icon} width={19} height={19} alt="" />
@@ -215,25 +441,38 @@ function SidebarBody({
           </Link>
         ) : null}
         <ul>
-          {rest.map((item) => (
-            <li key={item.label}>
+          {rest.map((item) => {
+            const active = isCurrent(pathname, item.href);
+            return (
+              <li key={item.label}>
               <Link
                 href={item.href}
                 onClick={onNavigate}
-                className="flex h-11 items-center gap-[11px] px-3 text-[12px] text-[#b8c3df]"
+                aria-current={active ? "page" : undefined}
+                className={`flex h-11 items-center gap-[11px] rounded-lg px-3 text-[12px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
+                  active
+                    ? "bg-[#4a55d4] font-semibold text-white hover:bg-[#434ec7]"
+                    : "text-[#b8c3df] hover:bg-white/10 hover:text-white"
+                }`}
               >
                 <Icon name={item.icon} width={19} height={19} alt="" />
                 {item.label}
               </Link>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       </div>
       <div className="h-px w-full bg-white/10" />
       <Link
-        href="/profil"
+        href={profileHref}
         onClick={onNavigate}
-        className="flex items-center gap-[11px] rounded-lg p-3 text-[12px] text-[#b8c3df]"
+        className={`flex items-center gap-[11px] rounded-lg p-3 text-[12px] ${
+          pathname === profileHref
+            ? "bg-[#4a55d4] font-semibold text-white hover:bg-[#434ec7]"
+            : "text-[#b8c3df] transition-colors hover:bg-white/10 hover:text-white"
+        }`}
+        aria-current={pathname === profileHref ? "page" : undefined}
       >
         <Icon name="user" width={19} height={19} alt="" />
         Mon profil
@@ -259,7 +498,11 @@ function MobileTab({
   active: boolean;
 }) {
   return (
-    <Link href={href} className="flex flex-1 flex-col items-center gap-[5px]">
+    <Link
+      href={href}
+      aria-current={active ? "page" : undefined}
+      className={`flex flex-1 flex-col items-center gap-[5px] rounded-lg py-1 transition-colors hover:bg-[#f3f5fa] ${active ? "bg-[#eef0ff] text-[#4a55d4]" : "text-[#738099]"}`}
+    >
       <Icon name={icon} width={21} height={21} alt="" />
       <span className={`text-[10px] font-semibold ${active ? "text-[#4a55d4]" : "text-[#738099]"}`}>
         {label}

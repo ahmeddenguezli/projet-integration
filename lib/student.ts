@@ -7,7 +7,7 @@ import type {
   ServiceGroup,
 } from "@/lib/portal";
 import { studentNav as studentNavSource } from "@/lib/navigation";
-import { serviceGroups } from "@/lib/services";
+import { getServiceHref, serviceGroups } from "@/lib/services";
 
 export const student = {
   name: "Amira Ben Youssef",
@@ -129,22 +129,6 @@ export type Session = {
   detail: string;
 };
 
-const sectionHref: Record<string, string> = {
-  "emploi-du-temps": "/#planning",
-  "calendrier-des-examens": "/#campus",
-  "notes-et-resultats": "/#resultats",
-  absences: "/#absences",
-  "supports-de-cours": "/#cours",
-  stages: "/#stage",
-  offres: "/#stage",
-  documents: "/#documents",
-  demandes: "/#demandes",
-  attestation: "/#demandes",
-  evenements: "/#campus",
-  annonces: "/#campus",
-  "mon-profil": "/profil",
-};
-
 const serviceIcons: Record<string, IconName> = {
   "Études et pédagogie": "graduation-cap-navy",
   "Stages et avenir": "briefcase-navy",
@@ -177,7 +161,7 @@ export const studentAccount: Account = {
 export const studentContext: PortalContext = {
   badge: student.role,
   linkLabel: "Tous les services",
-  linkHref: "/#services",
+  linkHref: "/services",
 };
 
 export const studentHelp: HelpCard = {
@@ -205,7 +189,7 @@ export const studentServices: ServiceGroup[] = serviceGroups.map((group) => ({
   icon: serviceIcons[group.title] ?? "grid",
   links: group.links.map((link) => ({
     label: link.label,
-    href: sectionHref[link.slug] ?? "/#services",
+    href: getServiceHref(link.slug),
   })),
 }));
 
@@ -221,7 +205,7 @@ export function searchStudentCatalog(query: string) {
     })),
     ...studentCourses.map((course) => ({
       label: course.title,
-      href: "/#cours",
+      href: "/cours",
       group: "Cours",
     })),
     ...studentServices.flatMap((group) =>

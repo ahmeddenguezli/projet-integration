@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { weekDays } from "@/lib/student";
 
 export function Timetable() {
@@ -61,9 +62,9 @@ export function Timetable() {
           Aucune séance n’est renseignée pour cette journée dans la maquette.
         </p>
       )}
-      <a href="/services/emploi-du-temps" className="mt-4 inline-block text-xs font-semibold text-brand">
+      <Link href="/emploi-du-temps" className="mt-4 inline-block text-xs font-semibold text-brand">
         Voir la semaine complète →
-      </a>
+      </Link>
     </section>
   );
 }

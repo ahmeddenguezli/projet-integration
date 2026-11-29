@@ -66,6 +66,39 @@ export const serviceGroups: ServiceGroup[] = [
   },
 ];
 
+const serviceRoutes: Record<string, string> = {
+  "emploi-du-temps": "/emploi-du-temps",
+  "calendrier-academique": "/evenements",
+  "calendrier-des-examens": "/examens",
+  "avis-de-controle": "/examens",
+  "notes-et-resultats": "/notes",
+  absences: "/absences",
+  rattrapages: "/examens",
+  "supports-de-cours": "/cours",
+  "plans-detudes": "/plans-etudes",
+  options: "/plans-etudes",
+  stages: "/stages",
+  offres: "/offres",
+  entreprises: "/offres",
+  cv: "/stages",
+  orientation: "/stages",
+  temoignages: "/stages",
+  "mon-profil": "/profil",
+  documents: "/documents",
+  demandes: "/demandes",
+  attestation: "/demandes",
+  reclamations: "/reclamations",
+  ressources: "/documents",
+  reservations: "/bibliotheque",
+  evenements: "/evenements",
+  annonces: "/annonces",
+  messagerie: "/messagerie",
+  discussions: "/messagerie",
+  sondages: "/evenements",
+  bibliotheque: "/bibliotheque",
+  clubs: "/evenements",
+};
+
 const extraServices: ServiceLink[] = [
   { slug: "justificatif", label: "Dépôt d’un justificatif" },
   { slug: "aide", label: "Aide" },
@@ -81,4 +114,8 @@ const catalog = new Map<string, string>(
 
 export function getServiceLabel(slug: string) {
   return catalog.get(slug);
+}
+
+export function getServiceHref(slug: string) {
+  return serviceRoutes[slug] ?? "/services";
 }

@@ -1,40 +1,33 @@
-<<<<<<< HEAD
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# ISET Space
 
-## Getting Started
+Portail universitaire développé avec Next.js, TypeScript, Prisma et PostgreSQL.
 
-First, run the development server:
+## Démarrage
 
-```bash
+Configurez les variables Neon `DATABASE_URL` et `DIRECT_URL` dans `.env.local`, puis exécutez :
+
+```powershell
+npm install
+npm run db:generate
+npm run db:migrate
+npm run db:seed
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Le détail de la configuration et des services est dans [BACKEND_SETUP.md](./BACKEND_SETUP.md).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Demo Accounts
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Le seed crée automatiquement ces sept comptes et peut être relancé sans créer de doublons. Le mot de passe partagé par défaut est `ahmed123`.
 
-## Learn More
+| Email | Password | Role |
+| --- | --- | --- |
+| `student1@isetspace.test` | `ahmed123` | Student |
+| `student2@isetspace.test` | `ahmed123` | Student |
+| `student3@isetspace.test` | `ahmed123` | Student |
+| `professor1@isetspace.test` | `ahmed123` | Professor |
+| `professor2@isetspace.test` | `ahmed123` | Professor |
+| `chef@isetspace.test` | `ahmed123` | Chef de département |
+| `directeur@isetspace.test` | `ahmed123` | Directeur |
 
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
-=======
-# projet-integration
->>>>>>> 4f5e717195e6f30fcf29211aa5274837070ff5f8
+These credentials are for local development and demonstration only. Never use them in production. The seed stores only bcrypt password hashes; set `DEMO_PASSWORD` to override the shared local password before seeding.

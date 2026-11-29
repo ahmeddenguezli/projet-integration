@@ -170,11 +170,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span className="rounded-md bg-brand-soft px-2 py-1 text-[11px] font-semibold leading-[1.45] text-brand">
               {student.role}
             </span>
-            <Link href="/#services" className="text-xs font-semibold text-brand">
+            <Link href="/services" className="text-xs font-semibold text-brand">
               Tous les services
             </Link>
-            <button type="button" aria-label="Ouvrir le menu" onClick={() => setMenuOpen(true)}>
-              <Icon name="menu" size={19} />
+            <button
+              type="button"
+              aria-label="Ouvrir le menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen(true)}
+              className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-[#d9ddff] bg-[#eef0ff] shadow-sm transition-all hover:scale-105 hover:border-[#4a55d4] hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#4a55d4]"
+            >
+              <Icon name="menu" size={22} />
             </button>
           </div>
           {children}
