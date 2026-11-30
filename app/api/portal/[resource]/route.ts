@@ -15,6 +15,11 @@ import {
   userDepartmentId,
 } from "@/lib/authorization";
 import { prisma } from "@/lib/db";
+import {
+  canAssignExamProctors,
+  canCreateExamType,
+  EXAM_TYPE_VALUES,
+} from "@/lib/exam-permissions";
 import { createUserNotification, notifyDepartmentHead } from "@/lib/notifications";
 import { loadPortalData } from "@/lib/portal-data";
 import { canTransitionApplication, canTransitionRequest } from "@/lib/workflows";
@@ -715,22 +720,68 @@ export async function POST(request: Request, context: RouteContext) {
         z.object({
           courseId: z.string().uuid(),
           title: z.string().trim().min(3).max(180),
-          type: z.string().trim().min(2).max(60),
+          type: z.enum(EXAM_TYPE_VALUES),
           startsAt: z.coerce.date(),
           durationMin: z.number().int().min(15).max(600),
           roomId: z.string().uuid().optional(),
+          professorIds: z.array(z.string().uuid()).max(20).default([]),
         }),
         input,
       );
-      if (session.user.role === Role.PROFESSOR) {
-        await requireCourse(session, data.courseId);
-      } else {
-        await requireDepartmentCourseManager(session, data.courseId);
+      if (!canCreateExamType(session.user.role, data.type)) {
+        throw new ApiError(403, "Seul le chef de département peut planifier un examen final ou un devoir surveillé.");
       }
-      const exam = await prisma.exam.create({
-        data: { ...data, status: "PUBLISHED" },
+      if (data.professorIds.length && !canAssignExamProctors(session.user.role)) {
+        throw new ApiError(403, "Seul le chef de département peut affecter les enseignants surveillants.");
+      }
+      const course = session.user.role === Role.PROFESSOR
+        ? await requireCourse(session, data.courseId)
+        : await requireDepartmentCourseManager(session, data.courseId);
+      await assertRoomInDepartment(data.roomId, course.departmentId);
+      const professorIds = [...new Set(data.professorIds)];
+      const exam = await prisma.$transaction(async (transaction) => {
+        if (professorIds.length) {
+          const assignments = await transaction.courseAssignment.findMany({
+            where: { courseId: course.id, professorId: { in: professorIds } },
+            select: { professorId: true },
+          });
+          if (assignments.length !== professorIds.length) {
+            throw new ApiError(400, "Les surveillants doivent être affectés au cours sélectionné.");
+          }
+        }
+        const created = await transaction.exam.create({
+          data: {
+            courseId: course.id,
+            title: data.title,
+            type: data.type,
+            startsAt: data.startsAt,
+            durationMin: data.durationMin,
+            roomId: data.roomId,
+            status: "PUBLISHED",
+          },
+        });
+        if (professorIds.length) {
+          await transaction.examProctor.createMany({
+            data: professorIds.map((professorId) => ({ examId: created.id, professorId })),
+          });
+        }
+        return created;
       });
       return jsonCreated({ record: exam });
+    }
+
+    if (resource === "salles") {
+      requireRoles(session, Role.DIRECTOR);
+      const data = parse(
+        z.object({
+          code: z.string().trim().min(1).max(40),
+          building: z.string().trim().min(2).max(100),
+          capacity: z.number().int().min(1).max(5000),
+        }),
+        input,
+      );
+      const room = await prisma.room.create({ data });
+      return jsonCreated({ record: room });
     }
 
     if (resource === "cours") {
@@ -1214,7 +1265,7 @@ export async function PATCH(request: Request, context: RouteContext) {
         z.object({
           id: z.string().uuid(),
           title: z.string().trim().min(3).max(180).optional(),
-          type: z.string().trim().min(2).max(60).optional(),
+          type: z.enum(EXAM_TYPE_VALUES).optional(),
           startsAt: z.coerce.date().optional(),
           durationMin: z.number().int().min(15).max(600).optional(),
           roomId: z.string().uuid().nullable().optional(),
@@ -1223,11 +1274,13 @@ export async function PATCH(request: Request, context: RouteContext) {
       );
       const exam = await prisma.exam.findUnique({ where: { id: data.id } });
       if (!exam) throw new ApiError(404, "Évaluation introuvable.");
-      if (session.user.role === Role.PROFESSOR) {
-        await requireCourse(session, exam.courseId);
-      } else {
-        await requireDepartmentCourseManager(session, exam.courseId);
+      if (data.type && !canCreateExamType(session.user.role, data.type)) {
+        throw new ApiError(403, "Seul le chef de département peut modifier un examen final ou un devoir surveillé.");
       }
+      const course = session.user.role === Role.PROFESSOR
+        ? await requireCourse(session, exam.courseId)
+        : await requireDepartmentCourseManager(session, exam.courseId);
+      if (data.roomId) await assertRoomInDepartment(data.roomId, course.departmentId);
       const updated = await prisma.exam.update({
         where: { id: exam.id },
         data: {

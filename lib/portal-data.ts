@@ -87,9 +87,7 @@ function assertManagementPage(session: AuthenticatedSession, resource: string) {
     "departements",
     "inscriptions",
     "indicateurs",
-    "equipe",
     "groupes",
-    "salles",
   ];
   if (departmentManagement.includes(resource)) {
     requireRoles(session, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
@@ -106,6 +104,25 @@ export async function loadPortalData(
 ) {
   assertManagementPage(session, resource);
   const user = session.user;
+
+  async function requireCourse(courseId: string) {
+    const course = await prisma.course.findFirst({
+      where: { id: courseId, ...courseScope(session) },
+      select: { id: true },
+    });
+    if (!course) throw new ApiError(404, "Cours introuvable dans votre périmètre.");
+  }
+
+  async function requireDepartmentCourse(courseId: string) {
+    const course = await prisma.course.findUnique({
+      where: { id: courseId },
+      select: { id: true, departmentId: true },
+    });
+    if (!course) throw new ApiError(404, "Cours introuvable.");
+    if (session.user.role !== Role.DIRECTOR && course.departmentId !== userDepartmentId(session)) {
+      throw new ApiError(403, "Ce cours ne relève pas de votre département.");
+    }
+  }
 
   switch (resource) {
     case "profile": {
@@ -217,7 +234,11 @@ export async function loadPortalData(
     case "examens": {
       const exams = await prisma.exam.findMany({
         where: { course: courseScope(session) },
-        include: { course: true, room: true },
+        include: {
+          course: true,
+          room: true,
+          proctors: { include: { professor: { select: { name: true } } } },
+        },
         orderBy: { startsAt: "asc" },
       });
       return {
@@ -225,7 +246,7 @@ export async function loadPortalData(
           record(
             exam.id,
             exam.title,
-            `${exam.course.title} · ${exam.course.program} · ${exam.room?.code ?? "Salle à confirmer"}`,
+            `${exam.course.title} · ${exam.course.program} · ${exam.room?.code ?? "Salle à confirmer"}${exam.proctors.length ? ` · Surveillant(s) : ${exam.proctors.map(({ professor }) => professor.name).join(", ")}` : ""}`,
             `${dateLabel(exam.startsAt)} · ${timeLabel(exam.startsAt)} · ${exam.durationMin} min`,
             exam.status === "PUBLISHED" ? "Publié" : exam.status,
             exam.type,
@@ -670,10 +691,21 @@ export async function loadPortalData(
     }
 
     case "equipe": {
+      const courseId = searchParams?.get("courseId") ?? "";
+      if (courseId) {
+        requireRoles(session, Role.DEPARTMENT_HEAD);
+        await requireDepartmentCourse(courseId);
+      } else {
+        requireRoles(session, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
+      }
       const staff = await prisma.user.findMany({
         where: {
-          role: { in: [Role.PROFESSOR, Role.DEPARTMENT_HEAD] },
-          ...(user.role === Role.DIRECTOR ? {} : { departmentId: userDepartmentId(session) }),
+          role: Role.PROFESSOR,
+          ...(courseId
+            ? { courseAssignments: { some: { courseId } } }
+            : user.role === Role.DIRECTOR
+              ? {}
+              : { departmentId: userDepartmentId(session) }),
         },
         include: { department: true, _count: { select: { courseAssignments: true } } },
         orderBy: { name: "asc" },
@@ -685,7 +717,7 @@ export async function loadPortalData(
             member.name,
             `${member.email} · ${member.department?.name ?? "Sans département"} · ${member._count.courseAssignments} cours affecté(s)`,
             member.staffNumber ?? "",
-            member.role === Role.PROFESSOR ? "Enseignant" : "Responsable",
+            "Enseignant",
             "Équipe pédagogique",
           ),
         ),
@@ -696,9 +728,9 @@ export async function loadPortalData(
       const courseId = searchParams?.get("courseId");
       if (courseId) {
         if (user.role === Role.PROFESSOR) {
-          await requireCourse(session, courseId);
+          await requireCourse(courseId);
         } else if (user.role === Role.DEPARTMENT_HEAD) {
-          await requireDepartmentCourse(session, courseId);
+          await requireDepartmentCourse(courseId);
         }
       }
       const studentWhere =
@@ -739,25 +771,6 @@ export async function loadPortalData(
           ),
         ),
       };
-    }
-
-    async function requireCourse(session: AuthenticatedSession, courseId: string) {
-      const course = await prisma.course.findFirst({
-        where: { id: courseId, ...courseScope(session) },
-        select: { id: true },
-      });
-      if (!course) throw new ApiError(404, "Cours introuvable dans votre périmètre.");
-    }
-
-    async function requireDepartmentCourse(session: AuthenticatedSession, courseId: string) {
-      const course = await prisma.course.findUnique({
-        where: { id: courseId },
-        select: { id: true, departmentId: true },
-      });
-      if (!course) throw new ApiError(404, "Cours introuvable.");
-      if (session.user.role !== Role.DIRECTOR && course.departmentId !== userDepartmentId(session)) {
-        throw new ApiError(403, "Ce cours ne relève pas de votre département.");
-      }
     }
 
     case "inscriptions": {
@@ -806,6 +819,7 @@ export async function loadPortalData(
     }
 
     case "salles": {
+      requireRoles(session, Role.PROFESSOR, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
       const rooms = await prisma.room.findMany({
         where: user.role === Role.DIRECTOR
           ? {}

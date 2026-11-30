@@ -215,7 +215,7 @@ export function AppShell({
     pathname !== homeHref && pathname !== planningHref && pathname !== profileHref;
 
   return (
-    <div className="min-h-screen bg-[#f3f5fa] text-[#202d46]">
+    <div className="flex min-h-screen flex-col bg-[#f3f5fa] text-[#202d46]">
       <header className="border-b border-[#e5e9f1] bg-white">
         <div className="flex items-center gap-2 px-3 py-3.5 sm:gap-4 sm:px-4 sm:py-4 xl:gap-9 xl:px-6">
           <Link href="/" className="flex shrink-0 items-center gap-2.5">
@@ -367,7 +367,7 @@ export function AppShell({
         </div>
       </header>
 
-      <div className="flex items-stretch">
+      <div className="flex flex-1 items-stretch">
         <aside className="hidden w-[232px] shrink-0 flex-col gap-5 self-stretch overflow-y-auto bg-[#152449] px-4 pt-7 pb-6 xl:flex">
           <SidebarBody
             account={account}

@@ -194,6 +194,7 @@ export const workspaces: Record<WorkspaceRole, WorkspaceDefinition> = {
       item("Tableau de bord", "/directeur", "layout-dashboard"),
       item("Gestion académique", "/directeur/gestion-academique", "graduation-cap"),
       item("Départements", "/directeur/departements", "building"),
+      item("Salles", "/directeur/salles", "building"),
       item("Comptes institutionnels", "/directeur/utilisateurs", "users"),
       item("Inscriptions", "/directeur/inscriptions", "users"),
       item("Indicateurs", "/directeur/indicateurs", "chart"),
@@ -530,6 +531,14 @@ const pageDefinitions: Record<string, Omit<WorkspacePageDefinition, "slug">> = {
       ["Sciences économiques et gestion", "Fethi Saidi · 517 étudiants", "4 parcours", "Actif", "Gestion"],
       ["Génie mécanique", "Walid Ben Amor · 341 étudiants", "2 parcours", "Actif", "Technologie"],
     ]),
+  },
+  salles: {
+    title: "Gestion des salles",
+    description: "Consultez les salles de l’établissement et ajoutez de nouvelles salles avec leur capacité.",
+    searchPlaceholder: "Rechercher une salle ou un bâtiment…",
+    filters: ["Toutes"],
+    columns: ["Salle", "Bâtiment", "Capacité"],
+    rows: [],
   },
   utilisateurs: {
     title: "Gestion des comptes",

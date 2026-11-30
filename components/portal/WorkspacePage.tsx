@@ -4,6 +4,10 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/portal/Icon";
 import { DepartmentManagementPage, UserManagementPage } from "@/components/portal/UserManagementPage";
+import {
+  examTypesForRole,
+  EXAM_TYPE_LABELS,
+} from "@/lib/exam-permissions";
 import type {
   WorkspaceDefinition,
   WorkspacePageDefinition,
@@ -59,6 +63,7 @@ function pageAction(slug: string, role: WorkspaceDefinition["role"]) {
   if ((role === "department" || role === "director") && slug === "notes") return "Valider une note";
   if ((role === "department" || role === "director") && slug === "applications") return "Traiter une candidature";
   if ((role === "department" || role === "director") && slug === "reclamations") return "Traiter une réclamation";
+  if (role === "director" && slug === "salles") return "Ajouter une salle";
   if (slug === "gestion-academique") return "Publier une annonce";
   if (slug === "cours") return "Créer un cours";
   if (slug === "emploi-du-temps") return "Ajouter une séance";
@@ -727,7 +732,14 @@ function RequestDialog({
   const [submitting, setSubmitting] = useState(false);
   const [options, setOptions] = useState<Record<string, WorkspaceRecord[]>>({});
   const [selectedCourseId, setSelectedCourseId] = useState("");
+  const [selectedProfessorIds, setSelectedProfessorIds] = useState<string[]>([]);
   const [roster, setRoster] = useState<WorkspaceRecord[]>([]);
+  const examRole = role === "department"
+    ? "DEPARTMENT_HEAD"
+    : role === "director"
+      ? "DIRECTOR"
+      : "PROFESSOR";
+  const allowedExamTypes = examTypesForRole(examRole);
 
   useEffect(() => {
     let active = true;
@@ -772,6 +784,25 @@ function RequestDialog({
       active = false;
     };
   }, [resource, role]);
+
+  useEffect(() => {
+    if (resource !== "examens" || role !== "department" || !selectedCourseId) return;
+    let active = true;
+    fetch(`/api/portal/equipe?courseId=${encodeURIComponent(selectedCourseId)}`, { cache: "no-store" })
+      .then(async (response) => {
+        const result = (await response.json()) as { records?: WorkspaceRecord[]; error?: string };
+        if (!response.ok) throw new Error(result.error ?? "Impossible de charger les enseignants du cours.");
+        if (active) {
+          setOptions((current) => ({ ...current, examProctors: result.records ?? [] }));
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) setError(cause instanceof Error ? cause.message : "Impossible de charger les enseignants du cours.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [resource, role, selectedCourseId]);
 
   useEffect(() => {
     if (resource !== "absences" || role !== "professor" || !selectedCourseId) return;
@@ -872,7 +903,14 @@ function RequestDialog({
           type: value("type"),
           startsAt: dateValue("startsAt"),
           durationMin: Number(value("durationMin")),
+          professorIds: fields.getAll("professorIds").map(String),
           ...(value("roomId") ? { roomId: value("roomId") } : {}),
+        };
+      } else if (resource === "salles") {
+        body = {
+          code: value("code"),
+          building: value("building"),
+          capacity: Number(value("capacity")),
         };
       } else if (resource === "cours") {
         body = {
@@ -1079,12 +1117,69 @@ function RequestDialog({
           </>
         ) : resource === "examens" ? (
           <>
-            {showSelect("courseId", "Cours", optionsFor("cours"))}
+            <label className={labelClass}>
+              Cours
+              <select
+                name="courseId"
+                required
+                className={textInputClass}
+                value={selectedCourseId}
+                onChange={(event) => {
+                  setSelectedCourseId(event.target.value);
+                  setSelectedProfessorIds([]);
+                }}
+              >
+                <option value="" disabled>Choisir…</option>
+                {optionsFor("cours").map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+              </select>
+            </label>
             {showText("title", "Intitulé")}
-            {showText("type", "Type d’évaluation")}
+            <label className={labelClass}>
+              Type d’évaluation
+              <select name="type" required defaultValue="" className={textInputClass}>
+                <option value="" disabled>Choisir un type…</option>
+                {allowedExamTypes.map((type) => (
+                  <option key={type} value={type}>{EXAM_TYPE_LABELS[type]}</option>
+                ))}
+              </select>
+            </label>
             {showText("startsAt", "Date et heure", "", "datetime-local")}
             {showText("durationMin", "Durée en minutes", "90", "number")}
             {showSelect("roomId", "Salle (facultative)", optionsFor("salles"), false)}
+            {role === "department" ? (
+              <fieldset className="rounded-lg border border-[#e5e9f1] p-3">
+                <legend className="px-1 text-[11px] font-semibold">Enseignants surveillants (facultatif)</legend>
+                <div className="max-h-36 overflow-y-auto">
+                  {(selectedCourseId ? optionsFor("examProctors") : []).map((professor) => (
+                    <label key={professor.id} className="flex items-center gap-2 py-1 text-[11px]">
+                      <input
+                        type="checkbox"
+                        name="professorIds"
+                        value={professor.id}
+                        checked={selectedProfessorIds.includes(professor.id ?? "")}
+                        onChange={(event) => setSelectedProfessorIds((current) =>
+                          event.target.checked
+                            ? [...current, professor.id ?? ""]
+                            : current.filter((id) => id !== professor.id),
+                        )}
+                      />
+                      {professor.title}
+                    </label>
+                  ))}
+                  {!selectedCourseId ? (
+                    <p className="text-[11px] text-[#738099]">Choisissez un cours pour voir ses enseignants affectés.</p>
+                  ) : optionsFor("examProctors").length === 0 ? (
+                    <p className="text-[11px] text-[#738099]">Aucun enseignant n’est affecté à ce cours.</p>
+                  ) : null}
+                </div>
+              </fieldset>
+            ) : null}
+          </>
+        ) : resource === "salles" ? (
+          <>
+            {showText("code", "Nom ou code de la salle")}
+            {showText("building", "Bâtiment")}
+            {showText("capacity", "Capacité (places)", "30", "number")}
           </>
         ) : resource === "cours" ? (
           <>
