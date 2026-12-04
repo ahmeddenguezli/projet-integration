@@ -97,6 +97,9 @@ model User {
   attendanceSessions AttendanceSession[]
   attendanceRecords  AttendanceRecord[]
   materials          LearningMaterial[]
+  createdScheduleEntries ScheduleEntry[]       @relation("ScheduleEntryCreator")
+  createdExams       Exam[]                    @relation("ExamCreator")
+  createdInternshipOffers InternshipOffer[]    @relation("InternshipOfferCreator")
   announcements      Announcement[]
   documents          Document[]
   submittedRequests  OnlineRequest[]           @relation("RequestOwner")
@@ -329,12 +332,14 @@ model Building {
 model ScheduleEntry {
   id                 String              @id @default(uuid()) @db.Uuid
   courseId           String              @db.Uuid
+  createdById        String?             @db.Uuid
   roomId             String?             @db.Uuid
   weekday            Int
   slot               Int
   groupId            String?             @db.Uuid
   sessionType        String              @default("COURS") @db.VarChar(40)
   course             Course              @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  createdBy          User?               @relation("ScheduleEntryCreator", fields: [createdById], references: [id], onDelete: SetNull)
   room               Room?               @relation(fields: [roomId], references: [id], onDelete: SetNull)
   studentGroup       StudentGroup?       @relation(fields: [groupId], references: [id], onDelete: SetNull)
   attendanceSessions AttendanceSession[]
@@ -345,11 +350,13 @@ model ScheduleEntry {
   @@index([weekday, slot])
   @@index([courseId, weekday])
   @@index([groupId])
+  @@index([createdById])
 }
 
 model Exam {
   id          String        @id @default(uuid()) @db.Uuid
   courseId    String        @db.Uuid
+  createdById String?       @db.Uuid
   title       String        @db.VarChar(180)
   type        String        @db.VarChar(60)
   examDate    DateTime      @db.Date
@@ -357,6 +364,7 @@ model Exam {
   roomId      String?       @db.Uuid
   status      String        @default("PUBLISHED") @db.VarChar(30)
   course      Course        @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  createdBy   User?         @relation("ExamCreator", fields: [createdById], references: [id], onDelete: SetNull)
   room        Room?         @relation(fields: [roomId], references: [id], onDelete: SetNull)
   proctors    ExamProctor[]
   grades      Grade[]
@@ -365,6 +373,7 @@ model Exam {
 
   @@index([courseId, examDate])
   @@index([examDate, slot])
+  @@index([createdById])
 }
 
 model ExamProctor {
@@ -544,6 +553,7 @@ model Complaint {
 
 model InternshipOffer {
   id           String                  @id @default(uuid()) @db.Uuid
+  createdById  String?                 @db.Uuid
   title        String                  @db.VarChar(180)
   description  String
   location     String                  @db.VarChar(160)
@@ -553,12 +563,14 @@ model InternshipOffer {
   departmentId String?                 @db.Uuid
   companyId    String                  @db.Uuid
   department   Department?             @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  createdBy    User?                   @relation("InternshipOfferCreator", fields: [createdById], references: [id], onDelete: SetNull)
   companyRef   Company                 @relation(fields: [companyId], references: [id], onDelete: Restrict)
   applications InternshipApplication[]
   createdAt    DateTime                @default(now())
   updatedAt    DateTime                @updatedAt
 
   @@index([published, deadline])
+  @@index([createdById])
 }
 
 model Company {

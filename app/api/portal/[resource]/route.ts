@@ -15,6 +15,7 @@ import {
   requireRoles,
   userDepartmentId,
 } from "@/lib/authorization";
+import { canManageCreatedContent } from "@/lib/creator-permissions";
 import { prisma } from "@/lib/db";
 import {
   canAssignExamProctors,
@@ -674,7 +675,13 @@ export async function POST(request: Request, context: RouteContext) {
           select: { id: true },
         })).id;
         return transaction.internshipOffer.create({
-          data: { ...offerData, companyId, published: true, departmentId },
+          data: {
+            ...offerData,
+            companyId,
+            createdById: session.user.id,
+            published: true,
+            departmentId,
+          },
         });
       });
       return jsonCreated({ record: offer });
@@ -848,6 +855,7 @@ export async function POST(request: Request, context: RouteContext) {
         const created = await transaction.exam.create({
           data: {
             courseId: course.id,
+            createdById: session.user.id,
             title: data.title,
             type: data.type,
             examDate,
@@ -1043,6 +1051,7 @@ export async function POST(request: Request, context: RouteContext) {
       const schedule = await prisma.scheduleEntry.create({
         data: {
           courseId: course.id,
+          createdById: session.user.id,
           roomId: data.roomId,
           weekday: data.weekday,
           slot: data.slot,
@@ -1360,6 +1369,12 @@ export async function PATCH(request: Request, context: RouteContext) {
       const entry = await prisma.scheduleEntry.findUnique({ where: { id: data.id } });
       if (!entry) throw new ApiError(404, "Séance introuvable.");
       const currentCourse = await requireDepartmentCourseManager(session, entry.courseId);
+      if (!canManageCreatedContent(session, {
+        createdById: entry.createdById,
+        departmentId: currentCourse.departmentId,
+      })) {
+        throw new ApiError(403, "Vous ne pouvez modifier que les séances que vous avez créées ou celles de votre périmètre.");
+      }
       const course = data.courseId
         ? await requireDepartmentCourseManager(session, data.courseId)
         : currentCourse;
@@ -1406,16 +1421,24 @@ export async function PATCH(request: Request, context: RouteContext) {
       );
       const exam = await prisma.exam.findUnique({
         where: { id: data.id },
-        include: { proctors: { select: { professorId: true } } },
+        include: {
+          course: { select: { departmentId: true } },
+          proctors: { select: { professorId: true } },
+        },
       });
       if (!exam) throw new ApiError(404, "Évaluation introuvable.");
       if (data.type && !canCreateExamType(session.user.role, data.type)) {
         throw fieldError(403, "type", "Seul le chef de département peut modifier un examen final ou un devoir surveillé.");
       }
-      const course = session.user.role === Role.PROFESSOR
-        ? await requireCourse(session, exam.courseId)
-        : await requireDepartmentCourseManager(session, exam.courseId);
-      if (data.roomId) await assertRoomInDepartment(data.roomId, course.departmentId);
+      if (session.user.role === Role.PROFESSOR) {
+        await requireCourse(session, exam.courseId);
+        if (exam.createdById !== session.user.id) {
+          throw new ApiError(403, "Vous ne pouvez modifier que les évaluations que vous avez créées.");
+        }
+      } else {
+        await requireDepartmentCourseManager(session, exam.courseId);
+      }
+      if (data.roomId) await assertRoomInDepartment(data.roomId, exam.course.departmentId);
       const examDate = data.examDate !== undefined ? parseExamDate(data.examDate) : exam.examDate;
       const slot = data.slot ?? exam.slot;
       const roomId = data.roomId !== undefined ? data.roomId : exam.roomId;
@@ -1439,6 +1462,45 @@ export async function PATCH(request: Request, context: RouteContext) {
           examDate,
           slot,
           roomId,
+        },
+      });
+      return NextResponse.json({ record: updated });
+    }
+
+    if (resource === "documents" && session.user.role === Role.PROFESSOR) {
+      const data = parse(
+        z.object({
+          id: z.string().uuid(),
+          courseId: z.string().uuid().optional(),
+          title: z.string().trim().min(3).max(180).optional(),
+          details: z.string().trim().max(5000).optional(),
+          url: z.string().url().max(2000).optional(),
+          mediaType: z.string().trim().min(2).max(120).optional(),
+        }).refine((value) => Object.keys(value).some((key) => key !== "id"), "Aucune modification n’a été fournie."),
+        input,
+      );
+      const material = await prisma.learningMaterial.findUnique({ where: { id: data.id } });
+      if (!material) throw new ApiError(404, "Support pédagogique introuvable.");
+      if (material.uploadedById !== session.user.id) {
+        throw new ApiError(403, "Vous ne pouvez modifier que les supports que vous avez publiés.");
+      }
+      await requireCourse(session, material.courseId);
+      const courseId = data.courseId ?? material.courseId;
+      await requireCourse(session, courseId);
+      if (data.url) {
+        const url = new URL(data.url);
+        if (url.protocol !== "https:" && url.protocol !== "http:") {
+          throw fieldError(400, "url", "Le lien doit commencer par http:// ou https://.");
+        }
+      }
+      const updated = await prisma.learningMaterial.update({
+        where: { id: material.id },
+        data: {
+          ...(data.courseId !== undefined ? { courseId: data.courseId } : {}),
+          ...(data.title !== undefined ? { title: data.title } : {}),
+          ...(data.details !== undefined ? { description: data.details } : {}),
+          ...(data.url !== undefined ? { storageKey: data.url } : {}),
+          ...(data.mediaType !== undefined ? { mediaType: data.mediaType } : {}),
         },
       });
       return NextResponse.json({ record: updated });
@@ -1674,7 +1736,6 @@ export async function PATCH(request: Request, context: RouteContext) {
     }
 
     if (resource === "evenements") {
-      requireRoles(session, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
       const data = parse(
         z.object({
           id: z.string().uuid(),
@@ -1689,13 +1750,24 @@ export async function PATCH(request: Request, context: RouteContext) {
       );
       const event = await prisma.universityEvent.findUnique({ where: { id: data.id } });
       if (!event) throw new ApiError(404, "Événement introuvable.");
-      if (event.departmentId) assertDepartmentScope(session, event.departmentId);
-      else requireRoles(session, Role.DIRECTOR);
-      if (data.status && event.status !== "PENDING") {
-        throw new ApiError(409, "Cet événement a déjà été traité.");
+      const canManage = canManageCreatedContent(session, event);
+      if (!canManage) {
+        throw new ApiError(403, "Vous ne pouvez modifier que vos événements ou ceux de votre périmètre.");
       }
-      if (!data.status && event.status !== "PENDING") {
-        throw new ApiError(409, "Un événement publié ne peut plus être modifié ici.");
+      if (data.status !== undefined) {
+        requireRoles(session, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
+        if (event.status !== "PENDING") {
+          throw new ApiError(409, "Cet événement a déjà été traité.");
+        }
+      } else {
+        const canEditPending = event.status === "PENDING";
+        const canEditPublishedAsManager =
+          event.status === "PUBLISHED" &&
+          event.createdById === session.user.id &&
+          (session.user.role === Role.DEPARTMENT_HEAD || session.user.role === Role.DIRECTOR);
+        if (!canEditPending && !canEditPublishedAsManager) {
+          throw new ApiError(409, "Seul un événement en attente ou un événement publié par vous peut être modifié.");
+        }
       }
       const updated = await prisma.$transaction(async (transaction) => {
         const savedEvent = await transaction.universityEvent.update({
@@ -1746,17 +1818,35 @@ export async function PATCH(request: Request, context: RouteContext) {
         if (!offer.departmentId) throw new ApiError(403, "Cette offre ne relève pas de votre département.");
         assertDepartmentScope(session, offer.departmentId);
       }
-      const updated = await prisma.internshipOffer.update({
-        where: { id: offer.id },
-        data: {
-          ...(data.title !== undefined ? { title: data.title } : {}),
-          ...(data.company !== undefined ? { company: data.company } : {}),
-          ...(data.description !== undefined ? { description: data.description } : {}),
-          ...(data.location !== undefined ? { location: data.location } : {}),
-          ...(data.offerType !== undefined ? { offerType: data.offerType } : {}),
-          ...(data.published !== undefined ? { published: data.published } : {}),
-          ...(data.deadline !== undefined ? { deadline: data.deadline } : {}),
-        },
+      const updated = await prisma.$transaction(async (transaction) => {
+        let companyId = offer.companyId;
+        if (data.company) {
+          const existingCompany = await transaction.company.findFirst({
+            where: { name: { equals: data.company, mode: "insensitive" } },
+            select: { id: true },
+          });
+          companyId = existingCompany?.id ?? (await transaction.company.create({
+            data: {
+              name: data.company,
+              sector: "Non précisé",
+              location: data.location ?? offer.location,
+              departmentId: offer.departmentId,
+            },
+            select: { id: true },
+          })).id;
+        }
+        return transaction.internshipOffer.update({
+          where: { id: offer.id },
+          data: {
+            ...(data.title !== undefined ? { title: data.title } : {}),
+            companyId,
+            ...(data.description !== undefined ? { description: data.description } : {}),
+            ...(data.location !== undefined ? { location: data.location } : {}),
+            ...(data.offerType !== undefined ? { offerType: data.offerType } : {}),
+            ...(data.published !== undefined ? { published: data.published } : {}),
+            ...(data.deadline !== undefined ? { deadline: data.deadline } : {}),
+          },
+        });
       });
       return NextResponse.json({ record: updated });
     }
@@ -1796,11 +1886,59 @@ export async function DELETE(request: Request, context: RouteContext) {
       requireRoles(session, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
       const entry = await prisma.scheduleEntry.findUnique({
         where: { id: data.id },
-        include: { course: { select: { departmentId: true } } },
+        include: {
+          course: { select: { departmentId: true } },
+          _count: { select: { attendanceSessions: true } },
+        },
       });
       if (!entry) throw new ApiError(404, "Séance introuvable.");
       assertDepartmentScope(session, entry.course.departmentId);
+      if (!canManageCreatedContent(session, {
+        createdById: entry.createdById,
+        departmentId: entry.course.departmentId,
+      })) {
+        throw new ApiError(403, "Vous ne pouvez supprimer que les séances que vous avez créées ou celles de votre périmètre.");
+      }
+      if (entry._count.attendanceSessions > 0) {
+        throw new ApiError(409, "Cette séance est liée à des présences et ne peut pas être supprimée.");
+      }
       await prisma.scheduleEntry.delete({ where: { id: entry.id } });
+      return new NextResponse(null, { status: 204 });
+    }
+
+    if (resource === "examens") {
+      requireRoles(session, Role.PROFESSOR, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
+      const exam = await prisma.exam.findUnique({
+        where: { id: data.id },
+        include: {
+          course: { select: { departmentId: true } },
+          _count: { select: { grades: true } },
+        },
+      });
+      if (!exam) throw new ApiError(404, "Évaluation introuvable.");
+      if (session.user.role === Role.PROFESSOR) {
+        await requireCourse(session, exam.courseId);
+        if (exam.createdById !== session.user.id) {
+          throw new ApiError(403, "Vous ne pouvez supprimer que les évaluations que vous avez créées.");
+        }
+      } else {
+        await requireDepartmentCourseManager(session, exam.courseId);
+      }
+      if (exam._count.grades > 0) {
+        throw new ApiError(409, "Cette évaluation est liée à des notes et ne peut pas être supprimée.");
+      }
+      await prisma.exam.delete({ where: { id: exam.id } });
+      return new NextResponse(null, { status: 204 });
+    }
+
+    if (resource === "documents" && session.user.role === Role.PROFESSOR) {
+      const material = await prisma.learningMaterial.findUnique({ where: { id: data.id } });
+      if (!material) throw new ApiError(404, "Support pédagogique introuvable.");
+      if (material.uploadedById !== session.user.id) {
+        throw new ApiError(403, "Vous ne pouvez supprimer que les supports que vous avez publiés.");
+      }
+      await requireCourse(session, material.courseId);
+      await prisma.learningMaterial.delete({ where: { id: material.id } });
       return new NextResponse(null, { status: 204 });
     }
 
@@ -1815,19 +1953,47 @@ export async function DELETE(request: Request, context: RouteContext) {
     }
 
     if (resource === "annonces") {
+      requireRoles(session, Role.PROFESSOR, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
       const announcement = await prisma.announcement.findUnique({ where: { id: data.id } });
       if (!announcement) throw new ApiError(404, "Annonce introuvable.");
-      if (announcement.createdById !== session.user.id) {
-        requireRoles(session, Role.DIRECTOR);
-      }
-      if (
-        announcement.createdById === session.user.id &&
-        announcement.departmentId &&
-        announcement.departmentId !== session.user.departmentId
-      ) {
-        throw new ApiError(403, "Cette annonce ne relève pas de votre département.");
+      if (!canManageCreatedContent(session, announcement)) {
+        throw new ApiError(403, "Vous ne pouvez supprimer que vos annonces ou celles de votre périmètre.");
       }
       await prisma.announcement.delete({ where: { id: announcement.id } });
+      return new NextResponse(null, { status: 204 });
+    }
+
+    if (resource === "evenements") {
+      requireRoles(session, Role.STUDENT, Role.PROFESSOR, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
+      const event = await prisma.universityEvent.findUnique({ where: { id: data.id } });
+      if (!event) throw new ApiError(404, "Événement introuvable.");
+      if (!canManageCreatedContent(session, event)) {
+        throw new ApiError(403, "Vous ne pouvez supprimer que vos événements ou ceux de votre périmètre.");
+      }
+      const mayDelete = event.status === "PENDING"
+        ? event.createdById === session.user.id
+        : session.user.role === Role.DEPARTMENT_HEAD || session.user.role === Role.DIRECTOR;
+      if (!mayDelete) {
+        throw new ApiError(409, "Une proposition en attente ne peut être supprimée que par son auteur.");
+      }
+      await prisma.universityEvent.delete({ where: { id: event.id } });
+      return new NextResponse(null, { status: 204 });
+    }
+
+    if (resource === "offres") {
+      requireRoles(session, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
+      const offer = await prisma.internshipOffer.findUnique({
+        where: { id: data.id },
+        include: { _count: { select: { applications: true } } },
+      });
+      if (!offer) throw new ApiError(404, "Offre introuvable.");
+      if (!canManageCreatedContent(session, offer)) {
+        throw new ApiError(403, "Cette offre ne relève pas de votre périmètre.");
+      }
+      if (offer._count.applications > 0) {
+        throw new ApiError(409, "Cette offre a déjà reçu des candidatures et ne peut pas être supprimée.");
+      }
+      await prisma.internshipOffer.delete({ where: { id: offer.id } });
       return new NextResponse(null, { status: 204 });
     }
 

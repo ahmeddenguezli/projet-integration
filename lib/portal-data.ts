@@ -17,6 +17,7 @@ import {
 import type { AuthenticatedSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { studentTrack } from "@/lib/academic-track";
+import { canManageCreatedContent } from "@/lib/creator-permissions";
 import { getServiceHref, serviceGroups } from "@/lib/services";
 import { slotLabel } from "@/lib/time-slots";
 
@@ -28,6 +29,10 @@ export type PortalRecord = {
   status: string;
   category: string;
   href?: string;
+  canEdit?: boolean;
+  canDelete?: boolean;
+  deleteBlockedReason?: string;
+  editValues?: Record<string, string | number | boolean | null>;
 };
 
 const dayLabels = ["Dimanche", "Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi"];
@@ -85,8 +90,9 @@ function record(
   date: string,
   status: string,
   category: string,
+  permissions?: Pick<PortalRecord, "canEdit" | "canDelete" | "deleteBlockedReason" | "editValues">,
 ): PortalRecord {
-  return { id, title, detail, date, status, category };
+  return { id, title, detail, date, status, category, ...permissions };
 }
 
 function assertManagementPage(session: AuthenticatedSession, resource: string) {
@@ -228,6 +234,7 @@ export async function loadPortalData(
           course: { include: { assignments: { include: { professor: true } } } },
           room: { include: { buildingRef: true } },
           studentGroup: true,
+          _count: { select: { attendanceSessions: true } },
         },
         orderBy: [{ weekday: "asc" }, { slot: "asc" }],
       });
@@ -240,6 +247,33 @@ export async function loadPortalData(
             `${dayLabels[entry.weekday] ?? "Jour à confirmer"} · ${slotLabel(entry.slot)}`,
             "Confirmé",
             entry.sessionType,
+            {
+              canEdit:
+                (user.role === Role.DEPARTMENT_HEAD || user.role === Role.DIRECTOR) &&
+                canManageCreatedContent(session, {
+                  createdById: entry.createdById,
+                  departmentId: entry.course.departmentId,
+                }),
+              canDelete:
+                (user.role === Role.DEPARTMENT_HEAD || user.role === Role.DIRECTOR) &&
+                entry._count.attendanceSessions === 0 &&
+                canManageCreatedContent(session, {
+                  createdById: entry.createdById,
+                  departmentId: entry.course.departmentId,
+                }),
+              deleteBlockedReason:
+                entry._count.attendanceSessions > 0
+                  ? "Des présences sont enregistrées pour cette séance."
+                  : undefined,
+              editValues: {
+                courseId: entry.courseId,
+                weekday: entry.weekday,
+                slot: entry.slot,
+                sessionType: entry.sessionType,
+                groupId: entry.groupId,
+                roomId: entry.roomId,
+              },
+            },
           ),
         ),
       };
@@ -252,6 +286,7 @@ export async function loadPortalData(
           course: { include: { specialty: true } },
           room: true,
           proctors: { include: { professor: { select: { name: true } } } },
+          _count: { select: { grades: true } },
         },
         orderBy: [{ examDate: "asc" }, { slot: "asc" }],
       });
@@ -264,6 +299,31 @@ export async function loadPortalData(
             `${dayLabel(exam.examDate)} · ${slotLabel(exam.slot)}`,
             exam.status === "PUBLISHED" ? "Publié" : exam.status,
             exam.type,
+            {
+              canEdit: canManageCreatedContent(session, {
+                createdById: exam.createdById,
+                departmentId: exam.course.departmentId,
+              }),
+              canDelete:
+                exam._count.grades === 0 &&
+                canManageCreatedContent(session, {
+                  createdById: exam.createdById,
+                  departmentId: exam.course.departmentId,
+                }),
+              deleteBlockedReason:
+                exam._count.grades > 0
+                  ? "Des notes sont enregistrées pour cette évaluation."
+                  : undefined,
+              editValues: {
+                title: exam.title,
+                courseId: exam.courseId,
+                courseTitle: exam.course.title,
+                type: exam.type,
+                examDate: exam.examDate.toISOString().slice(0, 10),
+                slot: exam.slot,
+                roomId: exam.roomId,
+              },
+            },
           ),
         ),
       };
@@ -430,6 +490,18 @@ export async function loadPortalData(
               dateLabel(material.createdAt),
               "Disponible",
               "Support pédagogique",
+              {
+                canEdit: material.uploadedById === user.id,
+                canDelete: material.uploadedById === user.id,
+                editValues: {
+                  courseId: material.courseId,
+                  courseTitle: material.course.title,
+                  title: material.title,
+                  details: material.description,
+                  url: material.storageKey,
+                  mediaType: material.mediaType,
+                },
+              },
             ),
             href: material.storageKey,
           })),
@@ -519,7 +591,10 @@ export async function loadPortalData(
             : user.role === Role.DIRECTOR
               ? {}
               : { departmentId: userDepartmentId(session) },
-        include: { companyRef: true },
+        include: {
+          companyRef: true,
+          _count: { select: { applications: true } },
+        },
         orderBy: { createdAt: "desc" },
       });
       return {
@@ -531,6 +606,33 @@ export async function loadPortalData(
             dateLabel(offer.createdAt),
             offer.published ? "Publié" : "Brouillon",
             offer.offerType,
+            {
+              canEdit:
+                (user.role === Role.DEPARTMENT_HEAD || user.role === Role.DIRECTOR) &&
+                canManageCreatedContent(session, {
+                  createdById: offer.createdById,
+                  departmentId: offer.departmentId,
+                }),
+              canDelete:
+                (user.role === Role.DEPARTMENT_HEAD || user.role === Role.DIRECTOR) &&
+                offer._count.applications === 0 &&
+                canManageCreatedContent(session, {
+                  createdById: offer.createdById,
+                  departmentId: offer.departmentId,
+                }),
+              deleteBlockedReason:
+                offer._count.applications > 0
+                  ? "Des candidatures sont liées à cette offre."
+                  : undefined,
+              editValues: {
+                title: offer.title,
+                company: offer.companyRef.name,
+                details: offer.description,
+                location: offer.location,
+                offerType: offer.offerType,
+                deadline: offer.deadline?.toISOString().slice(0, 10) ?? "",
+              },
+            },
           ),
         ),
       };
@@ -560,6 +662,15 @@ export async function loadPortalData(
             dateLabel(announcement.publishedAt ?? announcement.createdAt),
             announcement.publishedAt ? "Publié" : "Brouillon",
             announcement.category,
+            {
+              canEdit: canManageCreatedContent(session, announcement),
+              canDelete: canManageCreatedContent(session, announcement),
+              editValues: {
+                title: announcement.title,
+                details: announcement.body,
+                category: announcement.category,
+              },
+            },
           ),
         ),
       };
@@ -673,6 +784,25 @@ export async function loadPortalData(
               `${dateLabel(event.startsAt)}${event.endsAt ? ` – ${dateLabel(event.endsAt)}` : ""}`,
               event.status.replaceAll("_", " "),
               event.department?.name ?? "Vie du campus",
+              {
+                canEdit:
+                  canManageCreatedContent(session, event) &&
+                  (event.status === "PENDING" ||
+                    (event.status === "PUBLISHED" &&
+                      event.createdById === user.id &&
+                      (user.role === Role.DEPARTMENT_HEAD || user.role === Role.DIRECTOR))),
+                canDelete:
+                  canManageCreatedContent(session, event) &&
+                  (event.status === "PENDING"
+                    ? event.createdById === user.id
+                    : user.role === Role.DEPARTMENT_HEAD || user.role === Role.DIRECTOR),
+                editValues: {
+                  title: event.title,
+                  details: event.description,
+                  location: event.location,
+                  startsAt: event.startsAt.toISOString(),
+                },
+              },
             ),
           ),
           ...calendarEntries.map((entry) =>

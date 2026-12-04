@@ -265,6 +265,10 @@ function DataPage({
   const [refreshKey, setRefreshKey] = useState(0);
   const [selectedRecord, setSelectedRecord] = useState<WorkspaceRecord | null>(null);
   const [formOpen, setFormOpen] = useState(false);
+  const [editingRecord, setEditingRecord] = useState<WorkspaceRecord | null>(null);
+  const [deletingRecord, setDeletingRecord] = useState<WorkspaceRecord | null>(null);
+  const [deleteError, setDeleteError] = useState("");
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -331,6 +335,29 @@ function DataPage({
   const visiblePage = Math.min(currentPage, Math.max(pageCount, 1));
   const visibleRecords = sortedRecords.slice((visiblePage - 1) * pageSize, visiblePage * pageSize);
 
+  async function deleteRecord() {
+    if (!deletingRecord?.id) return;
+    setDeleteError("");
+    setDeleting(true);
+    try {
+      const response = await fetch(`/api/portal/${page.slug}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: deletingRecord.id }),
+      });
+      const result = (await response.json().catch(() => ({}))) as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Impossible de supprimer cet élément.");
+      setDeletingRecord(null);
+      setSuccessMessage("L’élément a été supprimé.");
+      setLoading(true);
+      setRefreshKey((value) => value + 1);
+    } catch (cause) {
+      setDeleteError(cause instanceof Error ? cause.message : "Impossible de supprimer cet élément.");
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   return (
     <main className="flex flex-col gap-6 px-4 py-4 pb-24 md:px-6 md:py-6 md:pb-8 xl:p-8">
       <PageHeading title={page.title} description={page.description} />
@@ -392,6 +419,7 @@ function DataPage({
                 onClick={() => {
                   setLoadError("");
                   setSuccessMessage("");
+                  setEditingRecord(null);
                   setFormOpen(true);
                 }}
                 className="inline-flex h-10 items-center gap-2 rounded-lg bg-[#4a55d4] px-3.5 text-[12px] font-semibold text-white hover:bg-[#3f49bd]"
@@ -443,24 +471,59 @@ function DataPage({
                         </span>
                       </td>
                       <td className="px-5 py-4 text-right align-middle">
-                        {record.href ? (
-                          <Link
-                            href={record.href}
-                            target={record.href.startsWith("http") ? "_blank" : undefined}
-                            rel={record.href.startsWith("http") ? "noreferrer" : undefined}
-                            className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#4a55d4] hover:bg-[#eef0ff]"
-                          >
-                            Ouvrir
-                          </Link>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setSelectedRecord(record)}
-                            className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#4a55d4] hover:bg-[#eef0ff]"
-                          >
-                            Consulter
-                          </button>
-                        )}
+                        <div className="flex flex-wrap justify-end gap-1">
+                          {record.href ? (
+                            <Link
+                              href={record.href}
+                              target={record.href.startsWith("http") ? "_blank" : undefined}
+                              rel={record.href.startsWith("http") ? "noreferrer" : undefined}
+                              className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#4a55d4] hover:bg-[#eef0ff]"
+                            >
+                              Ouvrir
+                            </Link>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedRecord(record)}
+                              className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#4a55d4] hover:bg-[#eef0ff]"
+                            >
+                              Consulter
+                            </button>
+                          )}
+                          {record.canEdit && record.id ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLoadError("");
+                                setSuccessMessage("");
+                                setEditingRecord(record);
+                                setFormOpen(true);
+                              }}
+                              className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#4a55d4] hover:bg-[#eef0ff]"
+                            >
+                              Modifier
+                            </button>
+                          ) : null}
+                          {record.canDelete && record.id ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteError("");
+                                setDeletingRecord(record);
+                              }}
+                              className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#a33c36] hover:bg-[#fff5f4]"
+                            >
+                              Supprimer
+                            </button>
+                          ) : record.canEdit && record.deleteBlockedReason ? (
+                            <span
+                              title={record.deleteBlockedReason}
+                              className="rounded-md px-2.5 py-1.5 text-[10px] text-[#738099]"
+                            >
+                              Suppression bloquée
+                            </span>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -479,24 +542,59 @@ function DataPage({
                   <p className="mt-2 text-[11px] leading-[1.7] text-[#738099]">{record.detail}</p>
                   <div className="mt-3 flex items-center justify-between gap-2">
                     <span className="text-[10px] text-[#738099]">{record.date}</span>
-                    {record.href ? (
-                      <Link
-                        href={record.href}
-                        target={record.href.startsWith("http") ? "_blank" : undefined}
-                        rel={record.href.startsWith("http") ? "noreferrer" : undefined}
-                        className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#4a55d4] hover:bg-[#eef0ff]"
-                      >
-                        Ouvrir
-                      </Link>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedRecord(record)}
-                        className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#4a55d4] hover:bg-[#eef0ff]"
-                      >
-                        Consulter
-                      </button>
-                    )}
+                    <div className="flex flex-wrap justify-end gap-1">
+                      {record.href ? (
+                        <Link
+                          href={record.href}
+                          target={record.href.startsWith("http") ? "_blank" : undefined}
+                          rel={record.href.startsWith("http") ? "noreferrer" : undefined}
+                          className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#4a55d4] hover:bg-[#eef0ff]"
+                        >
+                          Ouvrir
+                        </Link>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedRecord(record)}
+                          className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#4a55d4] hover:bg-[#eef0ff]"
+                        >
+                          Consulter
+                        </button>
+                      )}
+                      {record.canEdit && record.id ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLoadError("");
+                            setSuccessMessage("");
+                            setEditingRecord(record);
+                            setFormOpen(true);
+                          }}
+                          className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#4a55d4] hover:bg-[#eef0ff]"
+                        >
+                          Modifier
+                        </button>
+                      ) : null}
+                      {record.canDelete && record.id ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteError("");
+                            setDeletingRecord(record);
+                          }}
+                          className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#a33c36] hover:bg-[#fff5f4]"
+                        >
+                          Supprimer
+                        </button>
+                      ) : record.canEdit && record.deleteBlockedReason ? (
+                        <span
+                          title={record.deleteBlockedReason}
+                          className="rounded-md px-2.5 py-1.5 text-[10px] text-[#738099]"
+                        >
+                          Suppression bloquée
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
                 </li>
               ))}
@@ -583,21 +681,64 @@ function DataPage({
           ) : null}
         </Dialog>
       ) : null}
+      {deletingRecord ? (
+        <Dialog
+          title={`Supprimer : ${deletingRecord.title}`}
+          onClose={() => {
+            if (!deleting) {
+              setDeletingRecord(null);
+              setDeleteError("");
+            }
+          }}
+        >
+          <p className="text-[12px] leading-[1.7] text-[#738099]">
+            Cette action est définitive. Voulez-vous vraiment supprimer cet élément ?
+          </p>
+          {deleteError ? <p role="alert" className="mt-3 text-[11px] text-[#a33c36]">{deleteError}</p> : null}
+          <div className="mt-5 flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => {
+                setDeletingRecord(null);
+                setDeleteError("");
+              }}
+              className="rounded-lg border border-[#e5e9f1] px-3 py-2 text-[11px] font-semibold disabled:opacity-50"
+            >
+              Annuler
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => void deleteRecord()}
+              className="rounded-lg bg-[#a33c36] px-3 py-2 text-[11px] font-semibold text-white disabled:opacity-50"
+            >
+              {deleting ? "Suppression…" : "Supprimer"}
+            </button>
+          </div>
+        </Dialog>
+      ) : null}
       {formOpen ? (
         <RequestDialog
-          title={action ?? "Nouvelle demande"}
+          key={`${page.slug}-${editingRecord?.id ?? "new"}`}
+          title={editingRecord ? `Modifier : ${editingRecord.title}` : action ?? "Nouvelle demande"}
           resource={page.slug}
+          editingRecord={editingRecord}
           role={workspace.role}
           accountName={workspace.account.name}
           records={records}
           profile={profile}
           onCreated={() => {
             setFormOpen(false);
-            setSuccessMessage("L’opération a été enregistrée.");
+            setSuccessMessage(editingRecord ? "Les modifications ont été enregistrées." : "L’opération a été enregistrée.");
+            setEditingRecord(null);
             setLoading(true);
             setRefreshKey((value) => value + 1);
           }}
-          onClose={() => setFormOpen(false)}
+          onClose={() => {
+            setFormOpen(false);
+            setEditingRecord(null);
+          }}
         />
       ) : null}
     </main>

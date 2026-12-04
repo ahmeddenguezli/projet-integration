@@ -8,6 +8,7 @@ import {
   canManageUser,
   courseScope,
 } from "../lib/authorization";
+import { canManageCreatedContent } from "../lib/creator-permissions";
 
 const departmentId = "11111111-1111-4111-8111-111111111111";
 
@@ -77,6 +78,25 @@ test("account management is department-scoped and protects self and director acc
       id: "other-director",
       role: Role.DIRECTOR,
       departmentId: null,
+    }),
+    false,
+  );
+});
+
+test("creator content is manageable by its creator or scoped academic managers", () => {
+  const content = { createdById: "prof-id", departmentId };
+  assert.equal(canManageCreatedContent(principal(Role.PROFESSOR, "prof-id", departmentId), content), true);
+  assert.equal(canManageCreatedContent(principal(Role.PROFESSOR, "other-prof-id", departmentId), content), false);
+  assert.equal(canManageCreatedContent(principal(Role.DEPARTMENT_HEAD, "head-id", departmentId), content), true);
+  assert.equal(
+    canManageCreatedContent(principal(Role.DEPARTMENT_HEAD, "other-head-id", "other-department"), content),
+    false,
+  );
+  assert.equal(canManageCreatedContent(principal(Role.DIRECTOR, "director-id", null), content), true);
+  assert.equal(
+    canManageCreatedContent(principal(Role.PROFESSOR, "prof-id", departmentId), {
+      createdById: null,
+      departmentId,
     }),
     false,
   );

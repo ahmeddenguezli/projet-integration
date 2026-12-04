@@ -11,6 +11,10 @@ export type WorkspaceRecord = {
   status: string;
   category: string;
   href?: string;
+  canEdit?: boolean;
+  canDelete?: boolean;
+  deleteBlockedReason?: string;
+  editValues?: Record<string, string | number | boolean | null>;
 };
 
 export type WorkspacePageDefinition = {

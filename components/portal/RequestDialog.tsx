@@ -94,9 +94,15 @@ function weekdayOfIso(value: string) {
   return new Date(`${value}T00:00:00.000Z`).getUTCDay();
 }
 
+function dateTimeLocalInput(value: string) {
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
 export function RequestDialog({
   title,
   resource,
+  editingRecord,
   role,
   accountName,
   records,
@@ -106,6 +112,7 @@ export function RequestDialog({
 }: {
   title: string;
   resource: string;
+  editingRecord?: WorkspaceRecord | null;
   role: WorkspaceDefinition["role"];
   accountName: string;
   records: WorkspaceRecord[];
@@ -118,8 +125,8 @@ export function RequestDialog({
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [options, setOptions] = useState<Record<string, WorkspaceRecord[]>>({});
-  const [selectedCourseId, setSelectedCourseId] = useState("");
-  const [selectedDepartmentId, setSelectedDepartmentId] = useState("");
+  const [selectedCourseId, setSelectedCourseId] = useState(String(editingRecord?.editValues?.courseId ?? ""));
+  const [selectedDepartmentId, setSelectedDepartmentId] = useState(String(editingRecord?.editValues?.departmentId ?? ""));
   const [selectedProfessorIds, setSelectedProfessorIds] = useState<string[]>([]);
   const [roster, setRoster] = useState<WorkspaceRecord[]>([]);
   const examRole = role === "department"
@@ -280,8 +287,8 @@ export function RequestDialog({
       const value = (key: string) => String(fields.get(key) ?? "").trim();
       const dateValue = (key: string) => new Date(value(key)).toISOString();
       let endpoint = resource;
-      let method = "POST";
-      let body: Record<string, unknown> = {};
+      let method = editingRecord ? "PATCH" : "POST";
+      let body: Record<string, unknown> = editingRecord?.id ? { id: editingRecord.id } : {};
 
       if (resource === "profile") {
         method = "PATCH";
@@ -304,21 +311,33 @@ export function RequestDialog({
       } else if (resource === "messagerie") {
         body = { recipientId: value("recipientId"), subject: value("title"), body: value("details") };
       } else if (resource === "evenements") {
-        body = { title: value("title"), details: value("details"), location: value("location"), startsAt: dateValue("startsAt") };
+        body = {
+          ...(editingRecord?.id ? { id: editingRecord.id } : {}),
+          title: value("title"),
+          details: value("details"),
+          location: value("location"),
+          startsAt: dateValue("startsAt"),
+        };
       } else if (resource === "offres") {
         body = {
+          ...(editingRecord?.id ? { id: editingRecord.id } : {}),
           title: value("title"),
           company: value("company"),
           description: value("details"),
           location: value("location"),
           offerType: value("offerType"),
-          ...(value("deadline") ? { deadline: new Date(`${value("deadline")}T23:59:59`).toISOString() } : {}),
+          ...(value("deadline")
+            ? { deadline: new Date(`${value("deadline")}T23:59:59`).toISOString() }
+            : editingRecord
+              ? { deadline: null }
+              : {}),
         };
       } else if (resource === "documents" && role === "professor") {
         body = {
-          courseId: value("courseId"),
+          ...(editingRecord?.id ? { id: editingRecord.id } : {}),
+          ...(!editingRecord ? { courseId: value("courseId") } : {}),
           title: value("title"),
-          ...(value("details") ? { details: value("details") } : {}),
+          details: value("details"),
           url: value("url"),
           mediaType: value("mediaType"),
         };
@@ -341,13 +360,14 @@ export function RequestDialog({
         }
       } else if (resource === "examens") {
         body = {
-          courseId: value("courseId"),
+          ...(editingRecord?.id ? { id: editingRecord.id } : {}),
+          ...(!editingRecord ? { courseId: value("courseId") } : {}),
           title: value("title"),
           type: value("type"),
           examDate: value("examDate"),
           slot: Number(value("slot")),
-          professorIds: fields.getAll("professorIds").map(String),
-          ...(value("roomId") ? { roomId: value("roomId") } : {}),
+          ...(!editingRecord ? { professorIds: fields.getAll("professorIds").map(String) } : {}),
+          ...(value("roomId") ? { roomId: value("roomId") } : editingRecord ? { roomId: null } : {}),
         };
       } else if (resource === "salles") {
         body = {
@@ -368,12 +388,13 @@ export function RequestDialog({
         };
       } else if (resource === "emploi-du-temps") {
         body = {
+          ...(editingRecord?.id ? { id: editingRecord.id } : {}),
           courseId: value("courseId"),
           weekday: Number(value("weekday")),
           slot: Number(value("slot")),
           sessionType: value("sessionType"),
-          ...(value("groupId") ? { groupId: value("groupId") } : {}),
-          ...(value("roomId") ? { roomId: value("roomId") } : {}),
+          ...(value("groupId") ? { groupId: value("groupId") } : editingRecord ? { groupId: null } : {}),
+          ...(value("roomId") ? { roomId: value("roomId") } : editingRecord ? { roomId: null } : {}),
         };
       } else if (resource === "departements") {
         body = { code: value("code"), name: value("name"), ...(value("details") ? { description: value("details") } : {}) };
@@ -403,7 +424,11 @@ export function RequestDialog({
         };
       } else {
         if (resource === "gestion-academique") endpoint = "annonces";
-        body = { title: value("title"), details: value("details") };
+        body = {
+          ...(editingRecord?.id ? { id: editingRecord.id } : {}),
+          title: value("title"),
+          details: value("details"),
+        };
       }
 
       const response = await fetch(`/api/portal/${endpoint}`, {
@@ -463,6 +488,7 @@ export function RequestDialog({
       <label key={name} className={labelClass}>
         <span>{label}{required ? <span aria-hidden className="text-[#a33c36]"> *</span> : null}</span>
         <select
+          key={`${name}-${items.length}`}
           name={name}
           required={required}
           className={inputClass(name)}
@@ -471,7 +497,7 @@ export function RequestDialog({
                 value: extra.value ?? "",
                 onChange: (event: React.ChangeEvent<HTMLSelectElement>) => extra.onChange?.(event.target.value),
               }
-            : { defaultValue: "" })}
+            : { defaultValue: String(editingRecord?.editValues?.[name] ?? "") })}
           {...fieldAria(name)}
         >
           <option value="">{extra?.placeholder ?? (required ? "Choisir…" : "Aucun")}</option>
@@ -488,6 +514,13 @@ export function RequestDialog({
 
   const showText = (name: string, label: string, opts: TextOptions = {}) => {
     const { type = "text", required = true } = opts;
+    const savedValue = editingRecord?.editValues?.[name];
+    const rawDefaultValue = opts.defaultValue ?? (savedValue == null ? "" : String(savedValue));
+    const defaultValue = type === "datetime-local" && rawDefaultValue
+      ? dateTimeLocalInput(rawDefaultValue)
+      : type === "date" && rawDefaultValue
+        ? rawDefaultValue.slice(0, 10)
+        : rawDefaultValue;
     return (
       <label key={name} className={labelClass}>
         <span>{label}{required ? <span aria-hidden className="text-[#a33c36]"> *</span> : null}</span>
@@ -503,7 +536,7 @@ export function RequestDialog({
           pattern={opts.pattern}
           title={opts.title}
           placeholder={opts.placeholder}
-          defaultValue={opts.defaultValue}
+          defaultValue={defaultValue}
           className={inputClass(name)}
           {...fieldAria(name)}
         />
@@ -524,6 +557,7 @@ export function RequestDialog({
           minLength={required ? minLength : undefined}
           maxLength={maxLength}
           rows={4}
+          defaultValue={String(editingRecord?.editValues?.details ?? "")}
           className={`resize-y rounded-lg border px-3 py-2.5 text-[12px] font-normal outline-none focus:border-[#4a55d4] ${fieldErrors.details ? "border-[#d9534f] bg-[#fffafa]" : "border-[#e5e9f1]"}`}
           {...fieldAria("details")}
         />
@@ -626,7 +660,11 @@ export function RequestDialog({
           </>
         ) : resource === "documents" && role === "professor" ? (
           <>
-            {courseSelect()}
+            {editingRecord ? (
+              <p className="rounded-lg bg-[#f8f9fc] px-3 py-2 text-[11px] text-[#738099]">
+                Cours associé : <span className="font-semibold text-[#202d46]">{String(editingRecord.editValues?.courseTitle ?? "")}</span>
+              </p>
+            ) : courseSelect()}
             {showText("title", "Titre du support", { minLength: 3, maxLength: 180 })}
             {showText("url", "Lien du support", { type: "url", placeholder: "https://…", maxLength: 2000 })}
             {showText("mediaType", "Type (PDF, vidéo, lien)", { minLength: 2, maxLength: 120 })}
@@ -651,14 +689,24 @@ export function RequestDialog({
           </>
         ) : resource === "examens" ? (
           <>
-            {courseSelect("courseId", (courseId) => {
-              setSelectedCourseId(courseId);
-              setSelectedProfessorIds([]);
-            })}
+            {editingRecord ? (
+              <p className="rounded-lg bg-[#f8f9fc] px-3 py-2 text-[11px] text-[#738099]">
+                Cours associé : <span className="font-semibold text-[#202d46]">{String(editingRecord.editValues?.courseTitle ?? "")}</span>
+              </p>
+            ) : courseSelect("courseId", (courseId) => {
+                setSelectedCourseId(courseId);
+                setSelectedProfessorIds([]);
+              })}
             {showText("title", "Intitulé", { minLength: 3, maxLength: 180 })}
             <label className={labelClass}>
               <span>Type d’évaluation<span aria-hidden className="text-[#a33c36]"> *</span></span>
-              <select name="type" required defaultValue="" className={inputClass("type")} {...fieldAria("type")}>
+              <select
+                name="type"
+                required
+                defaultValue={String(editingRecord?.editValues?.type ?? "")}
+                className={inputClass("type")}
+                {...fieldAria("type")}
+              >
                 <option value="">Choisir un type…</option>
                 {allowedExamTypes.map((type) => (
                   <option key={type} value={type}>{EXAM_TYPE_LABELS[type]}</option>
@@ -669,7 +717,7 @@ export function RequestDialog({
             {showText("examDate", "Date", { type: "date", min: todayIso(), hint: "Du lundi au samedi." })}
             {showSelect("slot", "Créneau", slotItems, true, slotHint)}
             {showSelect("roomId", "Salle", optionsFor("salles"), false)}
-            {role === "department" ? (
+            {role === "department" && !editingRecord ? (
               <fieldset data-field="professorIds" tabIndex={-1} className="rounded-lg border border-[#e5e9f1] p-3">
                 <legend className="px-1 text-[11px] font-semibold">Enseignants surveillants (facultatif)</legend>
                 <div className="max-h-36 overflow-y-auto">
