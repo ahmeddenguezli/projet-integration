@@ -6,6 +6,7 @@ import {
   Role,
 } from "@prisma/client";
 import { hashPassword } from "../lib/password";
+import { getSlot, weekdayOf } from "../lib/time-slots";
 
 const prisma = new PrismaClient();
 const password = process.env.DEMO_PASSWORD ?? "ahmed123";
@@ -24,8 +25,13 @@ function dateAtOffset(days: number, hour = 9, minute = 0) {
   return date;
 }
 
-function atTime(value: string) {
-  return new Date(`1970-01-01T${value}:00.000Z`);
+/** Date sans heure (UTC) décalée d'un nombre de jours, en évitant le dimanche (pas d'examen ce jour-là). */
+function examDayAtOffset(days: number) {
+  const date = new Date();
+  date.setUTCHours(0, 0, 0, 0);
+  date.setUTCDate(date.getUTCDate() + days);
+  if (weekdayOf(date) === 0) date.setUTCDate(date.getUTCDate() + 1);
+  return date;
 }
 
 function academicDate(year: number, month: number, day: number, hour = 0) {
@@ -165,9 +171,6 @@ async function main() {
     role: Role;
     studentNumber?: string;
     staffNumber?: string;
-    program?: string;
-    yearLevel?: number;
-    groupName?: string;
     departmentId?: string;
     academicClassId?: string;
     groupId?: string;
@@ -180,9 +183,6 @@ async function main() {
         role: data.role,
         studentNumber: data.studentNumber,
         staffNumber: data.staffNumber,
-        program: data.program,
-        yearLevel: data.yearLevel,
-        groupName: data.groupName,
         departmentId: data.departmentId,
         academicClassId: data.academicClassId,
         groupId: data.groupId,
@@ -198,9 +198,6 @@ async function main() {
       name: "Mariem Khelifi",
       role: Role.STUDENT,
       studentNumber: "2026-TI-0101",
-      program: "Technologies de l’informatique",
-      yearLevel: 2,
-      groupName: "TI2 A",
       departmentId: department.id,
       academicClassId: developmentClass.id,
       groupId: groupA.id,
@@ -211,9 +208,6 @@ async function main() {
       name: "Yassine Ben Salem",
       role: Role.STUDENT,
       studentNumber: "2026-TI-0102",
-      program: "Technologies de l’informatique",
-      yearLevel: 2,
-      groupName: "TI2 A",
       departmentId: department.id,
       academicClassId: developmentClass.id,
       groupId: groupA.id,
@@ -224,9 +218,6 @@ async function main() {
       name: "Inès Gharbi",
       role: Role.STUDENT,
       studentNumber: "2026-TI-0103",
-      program: "Technologies de l’informatique",
-      yearLevel: 2,
-      groupName: "TI2 B",
       departmentId: department.id,
       academicClassId: networkClass.id,
       groupId: groupB.id,
@@ -273,52 +264,43 @@ async function main() {
         title: "Bases de données",
         credits: 4,
         coefficient: 2,
-        semester: 3,
       },
       {
         code: "TI2-WEB",
         title: "Développement web",
         credits: 5,
         coefficient: 2,
-        semester: 3,
       },
       {
         code: "TI2-JAVA",
         title: "Programmation Java",
         credits: 4,
         coefficient: 2,
-        semester: 3,
       },
       {
         code: "TI2-RES",
         title: "Réseaux informatiques",
         credits: 4,
         coefficient: 2,
-        semester: 3,
       },
       {
         code: "TI2-ALGO",
         title: "Algorithmique avancée",
         credits: 3,
         coefficient: 1.5,
-        semester: 3,
       },
       {
         code: "TI2-ANG",
         title: "Anglais technique",
         credits: 2,
         coefficient: 1,
-        semester: 3,
       },
     ].map((course) => {
       const specialtyId = course.code === "TI2-RES" ? networkSpecialty.id : developmentSpecialty.id;
       const academicRelations = {
         departmentId: department.id,
-        academicYear,
-        academicYearId: academicYearRecord.id,
         semesterId: currentSemester.id,
         specialtyId,
-        program: "Technologies de l’informatique",
       };
       return prisma.course.upsert({
         where: { code: course.code },
@@ -349,19 +331,17 @@ async function main() {
       for (const enrolledStudent of [student, secondStudent, thirdStudent]) {
         await prisma.enrollment.upsert({
           where: {
-            studentId_courseId_academicYear: {
+            studentId_courseId_academicYearId: {
               studentId: enrolledStudent.id,
               courseId: course.id,
-              academicYear,
+              academicYearId: academicYearRecord.id,
             },
           },
-          update: { groupName: enrolledStudent.groupName, academicYearId: academicYearRecord.id },
+          update: {},
           create: {
             studentId: enrolledStudent.id,
             courseId: course.id,
-            academicYear,
             academicYearId: academicYearRecord.id,
-            groupName: enrolledStudent.groupName,
           },
         });
       }
@@ -401,77 +381,61 @@ async function main() {
   const [room, secondRoom, lab] = await Promise.all([
     prisma.room.upsert({
       where: { code: "B204" },
-      update: { building: "Bâtiment B", buildingId: mainBuilding.id, capacity: 40 },
-      create: { code: "B204", building: "Bâtiment B", buildingId: mainBuilding.id, capacity: 40 },
+      update: { buildingId: mainBuilding.id, capacity: 40 },
+      create: { code: "B204", buildingId: mainBuilding.id, capacity: 40 },
     }),
     prisma.room.upsert({
       where: { code: "B206" },
-      update: { building: "Bâtiment B", buildingId: mainBuilding.id, capacity: 32 },
-      create: { code: "B206", building: "Bâtiment B", buildingId: mainBuilding.id, capacity: 32 },
+      update: { buildingId: mainBuilding.id, capacity: 32 },
+      create: { code: "B206", buildingId: mainBuilding.id, capacity: 32 },
     }),
     prisma.room.upsert({
       where: { code: "LAB3" },
-      update: {
-        building: "Bâtiment des laboratoires",
-        buildingId: laboratoryBuilding.id,
-        capacity: 24,
-      },
-      create: {
-        code: "LAB3",
-        building: "Bâtiment des laboratoires",
-        buildingId: laboratoryBuilding.id,
-        capacity: 24,
-      },
+      update: { buildingId: laboratoryBuilding.id, capacity: 24 },
+      create: { code: "LAB3", buildingId: laboratoryBuilding.id, capacity: 24 },
     }),
   ]);
 
+  // Un créneau (S1…S6) dure 1 h 30 ; la pause entre deux créneaux est de 5 minutes.
   const schedulePlan = [
-    { course: courses[0], weekday: 1, start: "08:30", end: "10:00", group: "TI2 A", room, type: "COURS MAGISTRAL" },
-    { course: courses[0], weekday: 1, start: "10:15", end: "11:45", group: "TI2 B", room, type: "COURS MAGISTRAL" },
-    { course: courses[3], weekday: 1, start: "13:30", end: "15:30", group: "TI2 A", room: lab, type: "TRAVAUX PRATIQUES" },
-    { course: courses[3], weekday: 1, start: "15:45", end: "17:45", group: "TI2 B", room: lab, type: "TRAVAUX PRATIQUES" },
-    { course: courses[1], weekday: 2, start: "10:15", end: "11:45", group: "TI2 A", room, type: "COURS MAGISTRAL" },
-    { course: courses[1], weekday: 2, start: "13:30", end: "15:00", group: "TI2 B", room, type: "COURS MAGISTRAL" },
-    { course: courses[4], weekday: 3, start: "08:30", end: "10:30", group: "TI2 A", room: lab, type: "TRAVAUX PRATIQUES" },
-    { course: courses[4], weekday: 3, start: "10:45", end: "12:45", group: "TI2 B", room: lab, type: "TRAVAUX PRATIQUES" },
-    { course: courses[5], weekday: 3, start: "14:00", end: "15:30", group: "TI2 A", room: secondRoom, type: "COURS MAGISTRAL" },
-    { course: courses[5], weekday: 3, start: "15:45", end: "17:15", group: "TI2 B", room: secondRoom, type: "COURS MAGISTRAL" },
-    { course: courses[2], weekday: 4, start: "08:30", end: "10:00", group: "TI2 A", room, type: "COURS MAGISTRAL" },
-    { course: courses[2], weekday: 4, start: "10:15", end: "11:45", group: "TI2 B", room, type: "COURS MAGISTRAL" },
-    { course: courses[0], weekday: 4, start: "13:30", end: "15:30", group: "TI2 A", room: lab, type: "TRAVAUX PRATIQUES" },
-    { course: courses[0], weekday: 4, start: "15:45", end: "17:45", group: "TI2 B", room: lab, type: "TRAVAUX PRATIQUES" },
+    { course: courses[0], weekday: 1, slot: 1, group: "TI2 A", room, type: "COURS MAGISTRAL" },
+    { course: courses[0], weekday: 1, slot: 2, group: "TI2 B", room, type: "COURS MAGISTRAL" },
+    { course: courses[3], weekday: 1, slot: 4, group: "TI2 A", room: lab, type: "TRAVAUX PRATIQUES" },
+    { course: courses[3], weekday: 1, slot: 5, group: "TI2 B", room: lab, type: "TRAVAUX PRATIQUES" },
+    { course: courses[1], weekday: 2, slot: 2, group: "TI2 A", room, type: "COURS MAGISTRAL" },
+    { course: courses[1], weekday: 2, slot: 4, group: "TI2 B", room, type: "COURS MAGISTRAL" },
+    { course: courses[4], weekday: 3, slot: 1, group: "TI2 A", room: lab, type: "TRAVAUX PRATIQUES" },
+    { course: courses[4], weekday: 3, slot: 2, group: "TI2 B", room: lab, type: "TRAVAUX PRATIQUES" },
+    { course: courses[5], weekday: 3, slot: 4, group: "TI2 A", room: secondRoom, type: "COURS MAGISTRAL" },
+    { course: courses[5], weekday: 3, slot: 5, group: "TI2 B", room: secondRoom, type: "COURS MAGISTRAL" },
+    { course: courses[2], weekday: 4, slot: 1, group: "TI2 A", room, type: "COURS MAGISTRAL" },
+    { course: courses[2], weekday: 4, slot: 2, group: "TI2 B", room, type: "COURS MAGISTRAL" },
+    { course: courses[0], weekday: 4, slot: 4, group: "TI2 A", room: lab, type: "TRAVAUX PRATIQUES" },
+    { course: courses[0], weekday: 4, slot: 5, group: "TI2 B", room: lab, type: "TRAVAUX PRATIQUES" },
   ];
 
   const scheduleEntries = await Promise.all(
-    schedulePlan.map(({ course, weekday, start, end, group, room: scheduledRoom, type }) => {
-      const startsAt = atTime(start);
-      const endsAt = atTime(end);
+    schedulePlan.map(({ course, weekday, slot, group, room: scheduledRoom, type }) => {
       const studentGroup = group === "TI2 A" ? groupA : groupB;
       return prisma.scheduleEntry.upsert({
         where: {
-          courseId_weekday_startsAt_groupName: {
+          courseId_weekday_slot_groupId: {
             courseId: course.id,
             weekday,
-            startsAt,
-            groupName: group,
+            slot,
+            groupId: studentGroup.id,
           },
         },
         update: {
-          departmentId: department.id,
           roomId: scheduledRoom.id,
-          groupId: studentGroup.id,
-          endsAt,
           sessionType: type,
         },
         create: {
           courseId: course.id,
-          departmentId: department.id,
           roomId: scheduledRoom.id,
           groupId: studentGroup.id,
           weekday,
-          startsAt,
-          endsAt,
-          groupName: group,
+          slot,
           sessionType: type,
         },
       });
@@ -480,20 +444,18 @@ async function main() {
 
   const studyPlan = await prisma.studyPlan.upsert({
     where: {
-      program_academicYear_departmentId: {
-        program: "Technologies de l’informatique",
-        academicYear,
+      specialtyId_academicYearId_departmentId: {
+        specialtyId: developmentSpecialty.id,
+        academicYearId: academicYearRecord.id,
         departmentId: department.id,
       },
     },
     update: {
       title: `Plan d’études TI · ${academicYear.replace("-", "–")}`,
-      academicYearId: academicYearRecord.id,
     },
     create: {
       title: `Plan d’études TI · ${academicYear.replace("-", "–")}`,
-      program: "Technologies de l’informatique",
-      academicYear,
+      specialtyId: developmentSpecialty.id,
       academicYearId: academicYearRecord.id,
       departmentId: department.id,
     },
@@ -502,8 +464,8 @@ async function main() {
     courses.map((course) =>
       prisma.studyPlanCourse.upsert({
         where: { studyPlanId_courseId: { studyPlanId: studyPlan.id, courseId: course.id } },
-        update: { semester: course.semester },
-        create: { studyPlanId: studyPlan.id, courseId: course.id, semester: course.semester },
+        update: { semester: currentSemester.number },
+        create: { studyPlanId: studyPlan.id, courseId: course.id, semester: currentSemester.number },
       }),
     ),
   );
@@ -512,12 +474,12 @@ async function main() {
     courseId: string,
     title: string,
     type: string,
-    startsAt: Date,
-    durationMin: number,
+    examDate: Date,
+    slot: number,
     roomId: string,
   ) {
     const existing = await prisma.exam.findFirst({ where: { courseId, title } });
-    const data = { type, startsAt, durationMin, roomId, status: "PUBLISHED" };
+    const data = { type, examDate, slot, roomId, status: "PUBLISHED" };
     return existing
       ? prisma.exam.update({ where: { id: existing.id }, data })
       : prisma.exam.create({ data: { courseId, title, ...data } });
@@ -528,24 +490,24 @@ async function main() {
       courses[0].id,
       "Contrôle continu · Bases de données",
       "CONTRÔLE CONTINU",
-      dateAtOffset(7, 8, 15),
-      90,
+      examDayAtOffset(7),
+      1,
       room.id,
     ),
     saveExam(
       courses[1].id,
       "Évaluation pratique · Développement web",
       "TRAVAUX PRATIQUES",
-      dateAtOffset(10, 10, 0),
-      120,
+      examDayAtOffset(10),
+      2,
       lab.id,
     ),
     saveExam(
       courses[3].id,
       "Examen · Réseaux informatiques",
       "EXAMEN",
-      dateAtOffset(14, 13, 30),
-      120,
+      examDayAtOffset(14),
+      4,
       secondRoom.id,
     ),
   ]);
@@ -615,15 +577,12 @@ async function main() {
     deliberationAverages.map(({ student: enrolledStudent, average }) =>
       prisma.academicDeliberation.upsert({
         where: {
-          studentId_academicYear_semester: {
+          studentId_semesterId: {
             studentId: enrolledStudent.id,
-            academicYear,
-            semester: 3,
+            semesterId: currentSemester.id,
           },
         },
         update: {
-          academicYearId: academicYearRecord.id,
-          semesterId: currentSemester.id,
           average,
           decision: average >= 10 ? "SEMESTRE VALIDÉ" : "SESSION DE RATTRAPAGE",
           comment:
@@ -634,10 +593,7 @@ async function main() {
         },
         create: {
           studentId: enrolledStudent.id,
-          academicYearId: academicYearRecord.id,
           semesterId: currentSemester.id,
-          academicYear,
-          semester: 3,
           average,
           decision: average >= 10 ? "SEMESTRE VALIDÉ" : "SESSION DE RATTRAPAGE",
           comment:
@@ -684,21 +640,19 @@ async function main() {
     academicCalendar.map((entry) =>
       prisma.academicCalendarEntry.upsert({
         where: {
-          title_academicYear_departmentId: {
+          title_academicYearId_departmentId: {
             title: entry.title,
-            academicYear,
+            academicYearId: academicYearRecord.id,
             departmentId: department.id,
           },
         },
         update: {
           ...entry,
-          academicYear,
           academicYearId: academicYearRecord.id,
           departmentId: department.id,
         },
         create: {
           ...entry,
-          academicYear,
           academicYearId: academicYearRecord.id,
           departmentId: department.id,
         },
@@ -713,12 +667,12 @@ async function main() {
     5: { [thirdStudent.id]: AttendanceStatus.LATE },
   };
   const attendanceScenarios = scheduleEntries.map((entry, index) => {
-    const groupStudents = entry.groupName === "TI2 A" ? [student, secondStudent] : [thirdStudent];
+    const groupStudents = entry.groupId === groupA.id ? [student, secondStudent] : [thirdStudent];
     const daysSinceClassDay = (new Date().getUTCDay() - entry.weekday + 7) % 7 || 7;
     return {
       entry,
       daysAgo: daysSinceClassDay,
-      topic: `${entry.courseId} · ${entry.groupName} · ${entry.sessionType}`,
+      topic: `${entry.courseId} · ${entry.groupId === groupA.id ? groupA.code : groupB.code} · ${entry.sessionType}`,
       attendees: groupStudents.map((enrolledStudent) => {
         const status = exceptionalAttendance[index]?.[enrolledStudent.id] ?? AttendanceStatus.PRESENT;
         const note =
@@ -738,13 +692,12 @@ async function main() {
 
   const seededAttendance = await Promise.all(
     attendanceScenarios.map(async ({ entry, daysAgo, topic, attendees }) => {
-      const startsAt = dateAtOffset(
-        -daysAgo,
-        entry.startsAt.getUTCHours(),
-        entry.startsAt.getUTCMinutes(),
-      );
-      const durationMs = entry.endsAt.getTime() - entry.startsAt.getTime();
-      const endsAt = new Date(startsAt.getTime() + durationMs);
+      const timeSlot = getSlot(entry.slot);
+      if (!timeSlot) throw new Error(`Créneau inconnu : ${entry.slot}`);
+      const [startHour, startMinute] = timeSlot.start.split(":").map(Number);
+      const [endHour, endMinute] = timeSlot.end.split(":").map(Number);
+      const startsAt = dateAtOffset(-daysAgo, startHour, startMinute);
+      const endsAt = dateAtOffset(-daysAgo, endHour, endMinute);
       const existing = await prisma.attendanceSession.findFirst({
         where: { scheduleEntryId: entry.id },
       });
@@ -1013,7 +966,6 @@ async function main() {
 
   async function saveOffer(data: {
     title: string;
-    company: string;
     companyId: string;
     description: string;
     location: string;
@@ -1021,7 +973,7 @@ async function main() {
     deadline: Date;
   }) {
     const existing = await prisma.internshipOffer.findFirst({
-      where: { title: data.title, company: data.company },
+      where: { title: data.title, companyId: data.companyId },
     });
     const offerData = { ...data, published: true, departmentId: department.id };
     return existing
@@ -1032,7 +984,6 @@ async function main() {
   const [savedOffer, secondOffer, jobOffer] = await Promise.all([
     saveOffer({
       title: "Stage développeur web junior",
-      company: "Sofrecom Tunisie",
       companyId: sofrecom.id,
       description: "Participation au développement et aux tests d’applications web.",
       location: "Tunis",
@@ -1041,7 +992,6 @@ async function main() {
     }),
     saveOffer({
       title: "Stage développeuse d’applications mobiles",
-      company: "Vermeg",
       companyId: vermeg.id,
       description: "Contribuer à la conception et aux tests d’une application mobile.",
       location: "Tunis",
@@ -1050,7 +1000,6 @@ async function main() {
     }),
     saveOffer({
       title: "Développeur logiciel junior",
-      company: "Telnet Holding",
       companyId: telnet.id,
       description: "Participer à la réalisation de solutions logicielles et aux revues de code.",
       location: "Ariana",

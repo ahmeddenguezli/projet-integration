@@ -1,3 +1,4 @@
+import Image from "next/image";
 import type { IconName } from "@/lib/portal";
 
 type IconProps = {
@@ -9,7 +10,7 @@ type IconProps = {
 
 export function Icon({ name, width, height, alt = "" }: IconProps) {
   return (
-    <img
+    <Image
       src={`/icons/${name}.svg`}
       width={width}
       height={height}

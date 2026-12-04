@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { focusFirstInvalid, readFailure, validateForm, type FieldErrors } from "@/lib/form-validation";
 import type { WorkspaceDefinition } from "@/lib/workspaces";
 
 type RoleName = "STUDENT" | "PROFESSOR" | "DEPARTMENT_HEAD" | "DIRECTOR";
@@ -31,7 +32,6 @@ type ManagedUser = {
   staffNumber: string | null;
   phone: string | null;
   address: string | null;
-  program: string | null;
   yearLevel: number | null;
   academicClassId: string | null;
   specialtyId: string | null;
@@ -68,7 +68,6 @@ type UserForm = {
   staffNumber: string;
   phone: string;
   address: string;
-  program: string;
   academicClassId: string;
   specialtyId: string;
   groupId: string;
@@ -91,7 +90,6 @@ const emptyForm = (departmentId = ""): UserForm => ({
   staffNumber: "",
   phone: "",
   address: "",
-  program: "",
   academicClassId: "",
   specialtyId: "",
   groupId: "",
@@ -141,6 +139,24 @@ function Modal({
   );
 }
 
+type FieldProps = {
+  name: string;
+  error?: string;
+  hint?: string;
+  maxLength?: number;
+  minLength?: number;
+  pattern?: string;
+  title?: string;
+};
+
+const fieldBorder = (error?: string) => (error ? "border-[#d9534f] bg-[#fffafa]" : "border-[#e5e9f1]");
+
+function FieldError({ name, error }: { name: string; error?: string }) {
+  return error ? (
+    <span id={`error-${name}`} role="alert" className="text-[11px] font-normal leading-[1.5] text-[#a33c36]">{error}</span>
+  ) : null;
+}
+
 function TextField({
   label,
   value,
@@ -148,6 +164,13 @@ function TextField({
   type = "text",
   required = false,
   placeholder,
+  name,
+  error,
+  hint,
+  maxLength,
+  minLength,
+  pattern,
+  title,
 }: {
   label: string;
   value: string;
@@ -155,18 +178,27 @@ function TextField({
   type?: string;
   required?: boolean;
   placeholder?: string;
-}) {
+} & FieldProps) {
   return (
     <label className="flex flex-col gap-1.5 text-[12px] font-semibold text-[#202d46]">
-      {label}
+      <span>{label}{required ? <span aria-hidden className="text-[#a33c36]"> *</span> : null}</span>
       <input
+        name={name}
         required={required}
         type={type}
         value={value}
         placeholder={placeholder}
+        maxLength={maxLength}
+        minLength={minLength}
+        pattern={pattern}
+        title={title}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `error-${name}` : undefined}
         onChange={(event) => onChange(event.target.value)}
-        className="h-10 rounded-lg border border-[#e5e9f1] px-3 text-[13px] font-normal outline-none focus:border-[#4a55d4]"
+        className={`h-10 rounded-lg border px-3 text-[13px] font-normal outline-none focus:border-[#4a55d4] ${fieldBorder(error)}`}
       />
+      {hint ? <span className="text-[10px] font-normal text-[#738099]">{hint}</span> : null}
+      <FieldError name={name} error={error} />
     </label>
   );
 }
@@ -177,27 +209,88 @@ function SelectField({
   onChange,
   options,
   required = false,
+  name,
+  error,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   options: { value: string; label: string }[];
   required?: boolean;
-}) {
+} & FieldProps) {
   return (
     <label className="flex flex-col gap-1.5 text-[12px] font-semibold text-[#202d46]">
-      {label}
+      <span>{label}{required ? <span aria-hidden className="text-[#a33c36]"> *</span> : null}</span>
       <select
+        name={name}
         required={required}
         value={value}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `error-${name}` : undefined}
         onChange={(event) => onChange(event.target.value)}
-        className="h-10 rounded-lg border border-[#e5e9f1] bg-white px-3 text-[13px] font-normal outline-none focus:border-[#4a55d4]"
+        className={`h-10 rounded-lg border bg-white px-3 text-[13px] font-normal outline-none focus:border-[#4a55d4] ${fieldBorder(error)}`}
       >
         {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
+      <FieldError name={name} error={error} />
     </label>
   );
 }
+
+/** Bandeau récapitulatif : message général + liste « champ : erreur ». */
+function ErrorSummary({
+  message,
+  fields,
+  labels,
+  form,
+}: {
+  message: string;
+  fields: FieldErrors;
+  labels: Record<string, string>;
+  form: React.RefObject<HTMLFormElement | null>;
+}) {
+  const entries = Object.entries(fields);
+  if (!message && !entries.length) return null;
+  return (
+    <div role="alert" className="rounded-lg bg-[#fff0ef] p-3 text-[12px] text-[#a33c36]">
+      {message ? <p className="font-semibold">{message}</p> : null}
+      {entries.length ? (
+        <ul className="mt-1 list-disc pl-4 text-[11px] leading-[1.6]">
+          {entries.map(([name, text]) => (
+            <li key={name}>
+              <button
+                type="button"
+                className="font-semibold underline"
+                onClick={() => form.current && focusFirstInvalid(form.current, [name])}
+              >
+                {labels[name] ?? name}
+              </button>
+              {" : "}{text}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+const USER_FIELD_LABELS: Record<string, string> = {
+  name: "Nom complet",
+  email: "Adresse e-mail",
+  role: "Rôle",
+  departmentId: "Département",
+  phone: "Téléphone",
+  address: "Adresse",
+  studentNumber: "Matricule étudiant",
+  staffNumber: "Matricule professionnel",
+  specialtyId: "Spécialité",
+  academicClassId: "Classe / année",
+  groupId: "Groupe",
+  courseIds: "Cours affectés",
+};
+const USER_FIELD_ALIASES: Record<string, string> = { courseCodes: "courseIds" };
+const PHONE_PATTERN = "\\+?[0-9][0-9 .\\-]{6,}";
+const PHONE_TITLE = "Numéro de téléphone invalide (ex. +216 55 234 890).";
 
 function CredentialNotice({
   credential,
@@ -267,6 +360,9 @@ export function UserManagementPage({
   const [editing, setEditing] = useState<ManagedUser | null>(null);
   const [form, setForm] = useState<UserForm>(emptyForm());
   const [saving, setSaving] = useState(false);
+  const userFormRef = useRef<HTMLFormElement>(null);
+  const [formError, setFormError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [credential, setCredential] = useState<(Credential & { name?: string }) | null>(null);
   const [confirming, setConfirming] = useState<{ user: ManagedUser; action: "ACTIVATE" | "DEACTIVATE" | "RESET_PASSWORD" } | null>(null);
 
@@ -323,6 +419,8 @@ export function UserManagementPage({
     setEditing(null);
     setForm(emptyForm(initialDepartmentId));
     setError("");
+    setFormError("");
+    setFieldErrors({});
     setFormOpen(true);
   }
 
@@ -337,22 +435,53 @@ export function UserManagementPage({
       staffNumber: user.staffNumber ?? "",
       phone: user.phone ?? "",
       address: user.address ?? "",
-      program: user.program ?? "",
       academicClassId: user.academicClassId ?? "",
       specialtyId: user.specialtyId ?? "",
       groupId: user.groupId ?? "",
       courseIds: user.courseAssignments.map((assignment) => assignment.courseId),
     });
     setError("");
+    setFormError("");
+    setFieldErrors({});
     setFormOpen(true);
   }
 
   function setFormField<K extends keyof UserForm>(field: K, value: UserForm[K]) {
     setForm((current) => ({ ...current, [field]: value }));
+    clearFieldError(field);
+  }
+
+  function clearFieldError(field: string) {
+    setFieldErrors((current) => {
+      if (!(field in current)) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
+  }
+
+  /** Règles propres au rôle, en plus des contraintes HTML de chaque champ. */
+  function userFormErrors(): FieldErrors {
+    const errors: FieldErrors = {};
+    if (!editing && !form.departmentId) errors.departmentId = "Veuillez choisir un département.";
+    if (form.role === "STUDENT" && form.groupId && !form.academicClassId) {
+      errors.groupId = "Choisissez d’abord une classe pour pouvoir sélectionner un groupe.";
+    }
+    return errors;
   }
 
   async function submitUser(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const formElement = event.currentTarget;
+    setFormError("");
+    const clientErrors = { ...validateForm(formElement), ...userFormErrors() };
+    if (Object.keys(clientErrors).length) {
+      setFieldErrors(clientErrors);
+      setFormError("Le formulaire contient des erreurs : corrigez les champs signalés.");
+      focusFirstInvalid(formElement, Object.keys(clientErrors));
+      return;
+    }
+    setFieldErrors({});
     setSaving(true);
     setError("");
     try {
@@ -366,7 +495,6 @@ export function UserManagementPage({
             address: form.address || null,
             ...(form.role === "STUDENT"
               ? {
-                  program: form.program || null,
                   academicClassId: form.academicClassId || null,
                   specialtyId: form.specialtyId || null,
                   groupId: form.groupId || null,
@@ -383,7 +511,6 @@ export function UserManagementPage({
             staffNumber: form.staffNumber || undefined,
             phone: form.phone || undefined,
             address: form.address || undefined,
-            program: form.program || undefined,
             academicClassId: form.academicClassId || undefined,
             specialtyId: form.specialtyId || undefined,
             groupId: form.groupId || undefined,
@@ -394,15 +521,25 @@ export function UserManagementPage({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const result = await response.json() as Credential & { error?: string; user?: ManagedUser };
-      if (!response.ok) throw new Error(result.error ?? "L’enregistrement a échoué.");
+      const result = await response.json().catch(() => ({})) as Credential & { error?: string; user?: ManagedUser };
+      if (!response.ok) {
+        const failure = readFailure(result, "L’enregistrement a échoué.");
+        const mapped: FieldErrors = {};
+        for (const [name, message] of Object.entries(failure.fields)) {
+          mapped[USER_FIELD_ALIASES[name] ?? name] = message;
+        }
+        setFieldErrors(mapped);
+        setFormError(failure.message);
+        if (Object.keys(mapped).length) focusFirstInvalid(formElement, Object.keys(mapped));
+        return;
+      }
       setFormOpen(false);
       setNotice(editing ? "Les informations du compte ont été mises à jour." : "Le compte a été créé.");
       setCredential(editing ? null : { ...result, name: form.name });
       setPage(1);
       setRefresh((value) => value + 1);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "L’enregistrement a échoué.");
+      setFormError(cause instanceof Error ? cause.message : "L’enregistrement a échoué.");
     } finally {
       setSaving(false);
     }
@@ -549,13 +686,15 @@ export function UserManagementPage({
 
       {formOpen ? (
         <Modal title={editing ? "Modifier un compte" : "Créer un compte"} onClose={() => setFormOpen(false)}>
-          <form onSubmit={submitUser} className="flex flex-col gap-4">
-            {error ? <p role="alert" className="rounded-lg bg-[#fff0ef] p-3 text-[12px] text-[#a33c36]">{error}</p> : null}
+          <form ref={userFormRef} noValidate onSubmit={submitUser} className="flex flex-col gap-4">
+            <ErrorSummary message={formError} fields={fieldErrors} labels={USER_FIELD_LABELS} form={userFormRef} />
             <div className="grid gap-3 sm:grid-cols-2">
-              <TextField label="Nom complet" required value={form.name} onChange={(value) => setFormField("name", value)} />
-              <TextField label="Adresse e-mail (facultative)" type="email" placeholder={`Générée en @${data?.emailDomain ?? "iset.rnu.tn"}`} value={form.email} onChange={(value) => setFormField("email", value)} />
+              <TextField name="name" error={fieldErrors.name} minLength={2} maxLength={160} label="Nom complet" required value={form.name} onChange={(value) => setFormField("name", value)} />
+              <TextField name="email" error={fieldErrors.email} maxLength={320} label="Adresse e-mail (facultative)" type="email" placeholder={`Générée en @${data?.emailDomain ?? "iset.rnu.tn"}`} value={form.email} onChange={(value) => setFormField("email", value)} />
               {!editing ? (
                 <SelectField
+                  name="role"
+                  error={fieldErrors.role}
                   label="Rôle"
                   required
                   value={form.role}
@@ -570,10 +709,15 @@ export function UserManagementPage({
               )}
               {isDirector ? (
                 <SelectField
+                  name="departmentId"
+                  error={fieldErrors.departmentId}
                   label="Département"
                   required
                   value={form.departmentId}
-                  onChange={(value) => setForm((current) => ({ ...current, departmentId: value, academicClassId: "", specialtyId: "", groupId: "", courseIds: [] }))}
+                  onChange={(value) => {
+                    clearFieldError("departmentId");
+                    setForm((current) => ({ ...current, departmentId: value, academicClassId: "", specialtyId: "", groupId: "", courseIds: [] }));
+                  }}
                   options={[
                     { value: "", label: "Choisir un département…" },
                     ...(data?.departments ?? []).map((department) => ({ value: department.id, label: department.name })),
@@ -585,12 +729,14 @@ export function UserManagementPage({
                   <div className="flex h-10 items-center rounded-lg border border-[#e5e9f1] px-3 text-[13px] font-normal">{data?.departments[0]?.name ?? "Département associé au compte"}</div>
                 </div>
               )}
-              <TextField label="Téléphone" value={form.phone} onChange={(value) => setFormField("phone", value)} />
-              <TextField label="Adresse" value={form.address} onChange={(value) => setFormField("address", value)} />
+              <TextField name="phone" error={fieldErrors.phone} pattern={PHONE_PATTERN} title={PHONE_TITLE} maxLength={40} placeholder="+216 55 234 890" label="Téléphone" value={form.phone} onChange={(value) => setFormField("phone", value)} />
+              <TextField name="address" error={fieldErrors.address} maxLength={500} label="Adresse" value={form.address} onChange={(value) => setFormField("address", value)} />
               {form.role === "STUDENT" ? (
                 <>
-                  {!editing ? <TextField label="Matricule étudiant (facultatif)" value={form.studentNumber} onChange={(value) => setFormField("studentNumber", value)} /> : null}
+                  {!editing ? <TextField name="studentNumber" error={fieldErrors.studentNumber} maxLength={40} label="Matricule étudiant (facultatif)" value={form.studentNumber} onChange={(value) => setFormField("studentNumber", value)} /> : null}
                   <SelectField
+                    name="specialtyId"
+                    error={fieldErrors.specialtyId}
                     label="Spécialité"
                     value={form.specialtyId}
                     onChange={(value) => setForm((current) => ({ ...current, specialtyId: value, academicClassId: "", groupId: "" }))}
@@ -600,9 +746,12 @@ export function UserManagementPage({
                     ]}
                   />
                   <SelectField
+                    name="academicClassId"
+                    error={fieldErrors.academicClassId}
                     label="Classe / année"
                     value={form.academicClassId}
                     onChange={(value) => {
+                      clearFieldError("academicClassId");
                       const selectedClass = classes.find((item) => item.id === value);
                       setForm((current) => ({
                         ...current,
@@ -619,6 +768,8 @@ export function UserManagementPage({
                     ]}
                   />
                   <SelectField
+                    name="groupId"
+                    error={fieldErrors.groupId}
                     label="Groupe"
                     value={form.groupId}
                     onChange={(value) => setFormField("groupId", value)}
@@ -627,13 +778,12 @@ export function UserManagementPage({
                       ...groups.map((group) => ({ value: group.id, label: group.code })),
                     ]}
                   />
-                  <TextField label="Parcours / programme" value={form.program} onChange={(value) => setFormField("program", value)} />
                 </>
               ) : null}
               {form.role === "PROFESSOR" ? (
                 <>
-                  {!editing ? <TextField label="Matricule professionnel (facultatif)" value={form.staffNumber} onChange={(value) => setFormField("staffNumber", value)} /> : null}
-                  <fieldset className="sm:col-span-2">
+                  {!editing ? <TextField name="staffNumber" error={fieldErrors.staffNumber} maxLength={40} label="Matricule professionnel (facultatif)" value={form.staffNumber} onChange={(value) => setFormField("staffNumber", value)} /> : null}
+                  <fieldset data-field="courseIds" tabIndex={-1} className="sm:col-span-2">
                     <legend className="mb-2 text-[12px] font-semibold">Cours et matières affectés</legend>
                     <div className="grid max-h-44 gap-2 overflow-y-auto rounded-lg border border-[#e5e9f1] p-3 sm:grid-cols-2">
                       {courses.map((course) => (
@@ -653,6 +803,7 @@ export function UserManagementPage({
                       ))}
                       {!courses.length ? <p className="text-[11px] text-[#738099]">Aucun cours disponible dans ce département.</p> : null}
                     </div>
+                    <FieldError name="courseIds" error={fieldErrors.courseIds} />
                   </fieldset>
                 </>
               ) : null}
@@ -763,7 +914,7 @@ function academicSummary(user: ManagedUser) {
   }
   if (user.role === "DEPARTMENT_HEAD") return "Responsable de département";
   return [
-    user.specialty?.name ?? user.program,
+    user.specialty?.name,
     user.academicClass?.code ? `${user.academicClass.code}${user.yearLevel ? ` · année ${user.yearLevel}` : ""}` : null,
     user.studentGroup?.code ? `Groupe ${user.studentGroup.code}` : null,
   ].filter(Boolean).join(" · ") || "Aucune affectation académique";
@@ -799,25 +950,60 @@ function ImportAccountsModal({
   const [file, setFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const importFormRef = useRef<HTMLFormElement>(null);
   const [result, setResult] = useState<{
     imported: { row: number; name: string; email: string; credentialDelivery: string }[];
     credentials: { row: number; name: string; email: string; temporaryPassword: string }[];
-    errors: { row: number; name: string; error: string }[];
+    errors: { row: number; name: string; column?: string; error: string }[];
   } | null>(null);
+
+  function clearImportError(field: string) {
+    setFieldErrors((current) => {
+      if (!(field in current)) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
+  }
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!file) return;
-    setSubmitting(true);
+    const formElement = event.currentTarget;
     setError("");
+    const clientErrors: FieldErrors = {};
+    if (director && !departmentId) clientErrors.departmentId = "Veuillez choisir un département.";
+    if (!file) {
+      clientErrors.file = "Sélectionnez un fichier CSV ou Excel.";
+    } else if (!/\.(csv|xlsx|xls)$/i.test(file.name)) {
+      clientErrors.file = "Format non pris en charge. Utilisez un fichier .csv, .xlsx ou .xls.";
+    } else if (file.size === 0) {
+      clientErrors.file = "Le fichier est vide.";
+    } else if (file.size > 2 * 1024 * 1024) {
+      clientErrors.file = "Le fichier dépasse 2 Mo.";
+    }
+    if (Object.keys(clientErrors).length || !file) {
+      setFieldErrors(clientErrors);
+      setError("Le formulaire contient des erreurs : corrigez les champs signalés.");
+      focusFirstInvalid(formElement, Object.keys(clientErrors));
+      return;
+    }
+    setFieldErrors({});
+    setSubmitting(true);
     const formData = new FormData();
     formData.set("file", file);
     formData.set("role", role);
     formData.set("departmentId", departmentId);
     try {
       const response = await fetch("/api/management/users/import", { method: "POST", body: formData });
-      const payload = await response.json() as typeof result & { error?: string };
-      if (!response.ok) throw new Error(payload.error ?? "L’import a échoué.");
+      const payload = await response.json().catch(() => ({})) as typeof result & { error?: string };
+      if (!response.ok || !payload) {
+        const failure = readFailure(payload, "L’import a échoué.");
+        setFieldErrors(failure.fields);
+        setError(failure.message);
+        if (Object.keys(failure.fields).length) focusFirstInvalid(formElement, Object.keys(failure.fields));
+        return;
+      }
       setResult(payload);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "L’import a échoué.");
@@ -843,33 +1029,46 @@ function ImportAccountsModal({
         Télécharger un modèle CSV
       </a>
       {!result ? (
-        <form onSubmit={submit} className="flex flex-col gap-4">
-          {error ? <p role="alert" className="rounded-lg bg-[#fff0ef] p-3 text-[12px] text-[#a33c36]">{error}</p> : null}
+        <form ref={importFormRef} noValidate onSubmit={submit} className="flex flex-col gap-4">
+          <ErrorSummary message={error} fields={fieldErrors} labels={{ file: "Fichier", role: "Type de comptes", departmentId: "Département" }} form={importFormRef} />
           {director ? (
             <>
               <SelectField
+                name="role"
+                error={fieldErrors.role}
                 label="Type de comptes"
                 required
                 value={role}
-                onChange={(value) => setRole(value as "STUDENT" | "PROFESSOR")}
+                onChange={(value) => { clearImportError("role"); setRole(value as "STUDENT" | "PROFESSOR"); }}
                 options={[{ value: "STUDENT", label: "Étudiants" }, { value: "PROFESSOR", label: "Enseignants" }]}
               />
               <SelectField
+                name="departmentId"
+                error={fieldErrors.departmentId}
                 label="Département"
                 required
                 value={departmentId}
-                onChange={setDepartmentId}
+                onChange={(value) => { clearImportError("departmentId"); setDepartmentId(value); }}
                 options={[{ value: "", label: "Choisir un département…" }, ...departments.map((department) => ({ value: department.id, label: department.name }))]}
               />
             </>
           ) : null}
           <label className="flex flex-col gap-1.5 text-[12px] font-semibold">
-            Fichier
-            <input required type="file" accept=".csv,.xlsx,.xls" onChange={(event) => setFile(event.target.files?.[0] ?? null)} className="rounded-lg border border-[#e5e9f1] p-2 text-[12px]" />
+            <span>Fichier<span aria-hidden className="text-[#a33c36]"> *</span></span>
+            <input
+              name="file"
+              type="file"
+              accept=".csv,.xlsx,.xls"
+              aria-invalid={fieldErrors.file ? true : undefined}
+              aria-describedby={fieldErrors.file ? "error-file" : undefined}
+              onChange={(event) => { clearImportError("file"); setFile(event.target.files?.[0] ?? null); }}
+              className={`rounded-lg border p-2 text-[12px] font-normal ${fieldBorder(fieldErrors.file)}`}
+            />
+            <FieldError name="file" error={fieldErrors.file} />
           </label>
           <div className="flex flex-col-reverse gap-2 border-t border-[#e5e9f1] pt-4 sm:flex-row sm:justify-end">
             <button type="button" onClick={onClose} className="rounded-lg border border-[#e5e9f1] px-4 py-2.5 text-[12px]">Annuler</button>
-            <button type="submit" disabled={submitting || !file} className="rounded-lg bg-[#4a55d4] px-4 py-2.5 text-[12px] font-semibold text-white disabled:opacity-60">{submitting ? "Importation…" : "Importer le fichier"}</button>
+            <button type="submit" disabled={submitting} className="rounded-lg bg-[#4a55d4] px-4 py-2.5 text-[12px] font-semibold text-white disabled:opacity-60">{submitting ? "Importation…" : "Importer le fichier"}</button>
           </div>
         </form>
       ) : (
@@ -883,7 +1082,7 @@ function ImportAccountsModal({
           ) : null}
           {result.errors.length ? (
             <div className="max-h-44 overflow-auto rounded-lg border border-[#f2d2cf] p-3">
-              {result.errors.map((item) => <p key={item.row} className="py-1 text-[11px] text-[#a33c36]">Ligne {item.row} · {item.name || "Sans nom"} : {item.error}</p>)}
+              {result.errors.map((item) => <p key={item.row} className="py-1 text-[11px] text-[#a33c36]">Ligne {item.row} · {item.name || "Sans nom"}{item.column ? <> · colonne « <strong>{item.column}</strong> »</> : null} : {item.error}</p>)}
             </div>
           ) : null}
           <div className="flex flex-wrap justify-end gap-2">
@@ -930,6 +1129,8 @@ export function DepartmentManagementPage() {
   const [selected, setSelected] = useState<DepartmentRecord | null>(null);
   const [form, setForm] = useState({ name: "", code: "", description: "", headId: "" });
   const [saving, setSaving] = useState(false);
+  const departmentFormRef = useRef<HTMLFormElement>(null);
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [success, setSuccess] = useState("");
   const [formOpen, setFormOpen] = useState(false);
 
@@ -959,6 +1160,7 @@ export function DepartmentManagementPage() {
     setSelected(null);
     setForm({ name: "", code: "", description: "", headId: "" });
     setError("");
+    setFieldErrors({});
     setFormOpen(true);
   }
 
@@ -971,13 +1173,33 @@ export function DepartmentManagementPage() {
       headId: department.headId ?? "",
     });
     setError("");
+    setFieldErrors({});
     setFormOpen(true);
+  }
+
+  function updateDepartment(field: keyof typeof form, value: string) {
+    setForm((current) => ({ ...current, [field]: value }));
+    setFieldErrors((current) => {
+      if (!(field in current)) return current;
+      const next = { ...current };
+      delete next[field];
+      return next;
+    });
   }
 
   async function saveDepartment(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSaving(true);
+    const formElement = event.currentTarget;
     setError("");
+    const clientErrors = validateForm(formElement);
+    if (Object.keys(clientErrors).length) {
+      setFieldErrors(clientErrors);
+      setError("Le formulaire contient des erreurs : corrigez les champs signalés.");
+      focusFirstInvalid(formElement, Object.keys(clientErrors));
+      return;
+    }
+    setFieldErrors({});
+    setSaving(true);
     try {
       const response = await fetch("/api/management/departments", {
         method: selected ? "PATCH" : "POST",
@@ -990,8 +1212,14 @@ export function DepartmentManagementPage() {
           ...(selected ? { headId: form.headId || null } : {}),
         }),
       });
-      const result = await response.json() as { error?: string };
-      if (!response.ok) throw new Error(result.error ?? "L’enregistrement a échoué.");
+      const result = await response.json().catch(() => ({})) as { error?: string };
+      if (!response.ok) {
+        const failure = readFailure(result, "L’enregistrement a échoué.");
+        setFieldErrors(failure.fields);
+        setError(failure.message);
+        if (Object.keys(failure.fields).length) focusFirstInvalid(formElement, Object.keys(failure.fields));
+        return;
+      }
       setSuccess(selected ? "Département mis à jour." : "Département créé.");
       setSelected(null);
       setFormOpen(false);
@@ -1038,20 +1266,23 @@ export function DepartmentManagementPage() {
 
       {formOpen ? (
         <Modal title={editing ? "Modifier le département" : "Créer un département"} onClose={() => { setSelected(null); setFormOpen(false); }}>
-          <form onSubmit={saveDepartment} className="flex flex-col gap-4">
-            {error ? <p role="alert" className="rounded-lg bg-[#fff0ef] p-3 text-[12px] text-[#a33c36]">{error}</p> : null}
+          <form ref={departmentFormRef} noValidate onSubmit={saveDepartment} className="flex flex-col gap-4">
+            <ErrorSummary message={error} fields={fieldErrors} labels={{ name: "Nom", code: "Code", description: "Description", headId: "Chef de département" }} form={departmentFormRef} />
             <div className="grid gap-3 sm:grid-cols-2">
-              <TextField required label="Nom" value={form.name} onChange={(value) => setForm((current) => ({ ...current, name: value }))} />
-              <TextField required label="Code" value={form.code} onChange={(value) => setForm((current) => ({ ...current, code: value.toLocaleUpperCase("fr") }))} />
+              <TextField name="name" error={fieldErrors.name} minLength={3} maxLength={160} required label="Nom" value={form.name} onChange={(value) => updateDepartment("name", value)} />
+              <TextField name="code" error={fieldErrors.code} minLength={2} maxLength={20} pattern="[A-Za-z0-9-]+" title="Le code ne peut contenir que des lettres, chiffres et tirets." required label="Code" value={form.code} onChange={(value) => updateDepartment("code", value.toLocaleUpperCase("fr"))} />
               <label className="flex flex-col gap-1.5 text-[12px] font-semibold sm:col-span-2">
                 Description
-                <textarea value={form.description} onChange={(event) => setForm((current) => ({ ...current, description: event.target.value }))} rows={3} className="rounded-lg border border-[#e5e9f1] p-3 text-[12px] font-normal outline-none focus:border-[#4a55d4]" />
+                <textarea name="description" maxLength={2000} value={form.description} aria-invalid={fieldErrors.description ? true : undefined} onChange={(event) => updateDepartment("description", event.target.value)} rows={3} className={`rounded-lg border p-3 text-[12px] font-normal outline-none focus:border-[#4a55d4] ${fieldBorder(fieldErrors.description)}`} />
+                <FieldError name="description" error={fieldErrors.description} />
               </label>
               {editing ? (
                 <SelectField
+                  name="headId"
+                  error={fieldErrors.headId}
                   label="Chef de département"
                   value={form.headId}
-                  onChange={(value) => setForm((current) => ({ ...current, headId: value }))}
+                  onChange={(value) => updateDepartment("headId", value)}
                   options={[
                     { value: "", label: "Aucun chef" },
                     ...(selected?.head ? [{ value: selected.head.id, label: `${selected.head.name} · responsable actuel` }] : []),

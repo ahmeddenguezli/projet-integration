@@ -206,14 +206,14 @@ export const weekDays: { id: string; label: string; date: string; sessions: Sess
         detail: "TP · Leïla Mansour · Salle B204",
       },
       {
-        start: "10:15",
-        end: "11:45",
+        start: "10:05",
+        end: "11:35",
         title: "Développement web",
         detail: "TD · Hatem Gharbi · Salle B108",
       },
       {
-        start: "14:00",
-        end: "15:30",
+        start: "13:15",
+        end: "14:45",
         title: "Anglais technique",
         detail: "Cours · Salma Khelifi · Salle A102",
       },

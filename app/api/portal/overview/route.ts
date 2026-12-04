@@ -1,5 +1,6 @@
 import { RequestStatus, Role } from "@prisma/client";
 import { NextResponse } from "next/server";
+import { studentTrack } from "@/lib/academic-track";
 import { apiErrorResponse, jsonNotAuthenticated } from "@/lib/api-response";
 import { getCurrentSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
@@ -98,9 +99,7 @@ export async function GET(request: Request) {
       user: {
         name: session.user.name,
         role,
-        program: session.user.program,
-        yearLevel: session.user.yearLevel,
-        groupName: session.user.groupName,
+        ...studentTrack(session.user),
         department: session.user.department?.name ?? null,
       },
       stats,

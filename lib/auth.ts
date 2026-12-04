@@ -35,7 +35,15 @@ async function loadCurrentSession(allowPasswordChange: boolean) {
   const session = await prisma.session.findUnique({
     where: { tokenHash: hashSessionToken(token) },
     include: {
-      user: { include: { department: true, headedDepartment: true } },
+      user: {
+        include: {
+          department: true,
+          headedDepartment: true,
+          specialty: true,
+          academicClass: true,
+          studentGroup: true,
+        },
+      },
     },
   });
 

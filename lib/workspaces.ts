@@ -271,11 +271,11 @@ const pageDefinitions: Record<string, Omit<WorkspacePageDefinition, "slug">> = {
     filters: ["Tous", "Cours", "TD", "TP"],
     columns: ["Séance", "Enseignant · salle", "Date et horaire"],
     rows: records([
-      ["Bases de données · TP", "Leïla Mansour · Salle B204", "Lundi 12 oct. · 08:30–10:00", "Confirmé", "TP"],
-      ["Développement web · TD", "Hatem Gharbi · Salle B108", "Lundi 12 oct. · 10:15–11:45", "Confirmé", "TD"],
-      ["Anglais technique", "Salma Khelifi · Salle A102", "Lundi 12 oct. · 14:00–15:30", "Confirmé", "Cours"],
-      ["Programmation Java · TP", "Mourad Azaiez · Labo 3", "Mardi 13 oct. · 08:30–10:00", "Confirmé", "TP"],
-      ["Mathématiques", "Sana Jaziri · Salle C103", "Mercredi 14 oct. · 10:15–11:45", "Salle modifiée", "Cours"],
+      ["Bases de données · TP", "Leïla Mansour · Salle B204", "Lundi 12 oct. · S1 · 08:30–10:00", "Confirmé", "TP"],
+      ["Développement web · TD", "Hatem Gharbi · Salle B108", "Lundi 12 oct. · S2 · 10:05–11:35", "Confirmé", "TD"],
+      ["Anglais technique", "Salma Khelifi · Salle A102", "Lundi 12 oct. · S4 · 13:15–14:45", "Confirmé", "Cours"],
+      ["Programmation Java · TP", "Mourad Azaiez · Labo 3", "Mardi 13 oct. · S1 · 08:30–10:00", "Confirmé", "TP"],
+      ["Mathématiques", "Sana Jaziri · Salle C103", "Mercredi 14 oct. · S2 · 10:05–11:35", "Salle modifiée", "Cours"],
     ]),
   },
   examens: {
@@ -285,10 +285,10 @@ const pageDefinitions: Record<string, Omit<WorkspacePageDefinition, "slug">> = {
     filters: ["Tous", "À venir", "Publié", "Salle à confirmer"],
     columns: ["Évaluation", "Matière · groupe", "Date"],
     rows: records([
-      ["Contrôle continu", "Bases de données · TI2 A", "Jeudi 22 oct. · 10:15", "Publié", "À venir"],
-      ["Devoir surveillé", "Développement web · TI2 A", "Mardi 27 oct. · 08:30", "Publié", "À venir"],
-      ["Examen final", "Programmation Java · TI2 A", "Lundi 4 janv. 2027 · 08:30", "Salle à confirmer", "Salle à confirmer"],
-      ["Examen final", "Mathématiques · TI2 A", "Mercredi 6 janv. 2027 · 14:00", "Publié", "À venir"],
+      ["Contrôle continu", "Bases de données · TI2 A", "Jeudi 22 oct. · S2 · 10:05–11:35", "Publié", "À venir"],
+      ["Devoir surveillé", "Développement web · TI2 A", "Mardi 27 oct. · S1 · 08:30–10:00", "Publié", "À venir"],
+      ["Examen final", "Programmation Java · TI2 A", "Lundi 4 janv. 2027 · S1 · 08:30–10:00", "Salle à confirmer", "Salle à confirmer"],
+      ["Examen final", "Mathématiques · TI2 A", "Mercredi 6 janv. 2027 · S4 · 13:15–14:45", "Publié", "À venir"],
     ]),
   },
   notes: {
@@ -619,53 +619,6 @@ const rolePageOverrides: Partial<Record<WorkspaceRole, Record<string, string>>> 
     examens: "Calendrier des examens",
     "emploi-du-temps": "Calendrier des activités",
     documents: "Documents de direction",
-  },
-};
-
-const roleRecords: Partial<Record<WorkspaceRole, Partial<Record<string, WorkspaceRecord[]>>>> = {
-  student: {
-    profile: records([
-      ["Amira Ben Youssef", "Étudiante · TI2 · Groupe A", "Année 2026–2027", "Actif", "Personnel"],
-      ["Identifiant étudiant", "2024-TI-0187", "Inscription validée le 18 sept.", "Vérifié", "Scolarité"],
-      ["Coordonnées", "amira.benyoussef@iset.rnu.tn · +216 55 234 890", "Dernière mise à jour · 2 sept.", "À jour", "Personnel"],
-      ["Adresse", "Radès, Ben Arous, Tunisie", "Dossier étudiant", "Vérifié", "Personnel"],
-    ]),
-  },
-  professor: {
-    profile: records([
-      ["Leïla Mansour", "Professeure · Département Technologies de l’informatique", "Année 2026–2027", "Actif", "Personnel"],
-      ["Identifiant enseignant", "ENS-TI-014", "Affectation confirmée le 2 sept.", "Vérifié", "Scolarité"],
-      ["Coordonnées", "leila.mansour@iset.rnu.tn · Bureau B12", "Dernière mise à jour · 5 sept.", "À jour", "Personnel"],
-    ]),
-    cours: records([
-      ["Bases de données · TI2 A/B", "Cours magistral et TP · 42 étudiants", "Prochain cours · lundi 08:30", "Enseignement actif", "Enseignement actif"],
-      ["Modélisation et SQL · TI2 A", "Travaux pratiques · 21 étudiants", "Support mis à jour le 9 oct.", "Ressources disponibles", "Ressources disponibles"],
-      ["Systèmes de gestion de bases · TI2 B", "Cours intégré · 21 étudiants", "Contrôle continu · 22 oct.", "Échéance proche", "Échéance proche"],
-    ]),
-    notes: records([
-      ["Bases de données · Contrôle continu", "TI2 A · 21 copies à corriger", "Saisie avant le 20 oct.", "À saisir", "À saisir"],
-      ["Modélisation SQL · TP noté", "TI2 B · 18 copies à corriger", "Saisie avant le 20 oct.", "En cours", "En cours"],
-      ["Bases de données · TP1", "TI2 A · 21 étudiants", "Publié le 8 oct. 2026", "Publié", "Publié"],
-    ]),
-    absences: records([
-      ["Bases de données · TI2 A", "Salle B204 · 21 étudiants", "Lundi 12 oct. · 08:30", "Appel à faire", "À faire"],
-      ["Modélisation SQL · TI2 B", "Labo 3 · 18 étudiants", "Vendredi 9 oct. · 10:15", "Appel effectué", "Effectué"],
-      ["Systèmes de gestion · TI2 A", "Salle B204 · 21 étudiants", "Jeudi 8 oct. · 14:00", "Appel effectué", "Effectué"],
-    ]),
-  },
-  department: {
-    profile: records([
-      ["Sami Trabelsi", "Chef de département · Technologies de l’informatique", "Année 2026–2027", "Actif", "Personnel"],
-      ["Affectation", "Responsable du département TI", "Depuis septembre 2024", "Vérifié", "Scolarité"],
-      ["Coordonnées", "sami.trabelsi@iset.rnu.tn · Bureau direction TI", "Dernière mise à jour · 1 sept.", "À jour", "Personnel"],
-    ]),
-  },
-  director: {
-    profile: records([
-      ["Nadia Kammoun", "Directrice · ISET de Radès", "Année 2026–2027", "Actif", "Personnel"],
-      ["Affectation", "Direction de l’établissement", "Depuis septembre 2023", "Vérifié", "Scolarité"],
-      ["Coordonnées", "nadia.kammoun@iset.rnu.tn · Secrétariat de direction", "Dernière mise à jour · 1 sept.", "À jour", "Personnel"],
-    ]),
   },
 };
 

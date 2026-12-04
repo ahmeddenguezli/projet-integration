@@ -9,10 +9,11 @@ import {
   generateTemporaryPassword,
   type ManagedAccountInput,
 } from "@/lib/account-management";
-import { ApiError, apiErrorResponse, jsonNotAuthenticated } from "@/lib/api-response";
+import { ApiError, apiErrorResponse, jsonNotAuthenticated, fieldError } from "@/lib/api-response";
 import { canManageUser } from "@/lib/authorization";
 import { getCurrentSession, type AuthenticatedSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { parseInput } from "@/lib/validation";
 import { hashPassword } from "@/lib/password";
 
 const userInputSchema = z.object({
@@ -24,7 +25,6 @@ const userInputSchema = z.object({
   staffNumber: z.string().trim().max(40).optional(),
   phone: z.string().trim().max(40).optional(),
   address: z.string().trim().max(500).optional(),
-  program: z.string().trim().max(160).optional(),
   academicClassId: z.string().uuid().optional(),
   specialtyId: z.string().uuid().optional(),
   groupId: z.string().uuid().optional(),
@@ -39,12 +39,11 @@ const mutationSchema = z.object({
   departmentId: z.string().uuid().nullable().optional(),
   phone: z.string().trim().max(40).nullable().optional(),
   address: z.string().trim().max(500).nullable().optional(),
-  program: z.string().trim().max(160).nullable().optional(),
   academicClassId: z.string().uuid().nullable().optional(),
   specialtyId: z.string().uuid().nullable().optional(),
   groupId: z.string().uuid().nullable().optional(),
   courseIds: z.array(z.string().uuid()).max(200).optional(),
-}).refine((value) => value.action || Object.keys(value).some((key) => key !== "id"));
+}).refine((value) => value.action || Object.keys(value).some((key) => key !== "id"), "Aucune modification n’a été fournie.");
 
 function assertManager(session: AuthenticatedSession) {
   if (session.user.role !== Role.DIRECTOR && session.user.role !== Role.DEPARTMENT_HEAD) {
@@ -143,12 +142,10 @@ export async function GET(request: Request) {
           staffNumber: true,
           phone: true,
           address: true,
-          program: true,
-          yearLevel: true,
           academicClassId: true,
           specialtyId: true,
           groupId: true,
-          academicClass: { select: { code: true } },
+          academicClass: { select: { code: true, yearLevel: true } },
           specialty: { select: { name: true } },
           studentGroup: { select: { code: true } },
           courseAssignments: { select: { courseId: true, course: { select: { code: true } } } },
@@ -226,11 +223,10 @@ export async function POST(request: Request) {
     assertManager(session);
 
     const raw = await request.json().catch(() => null);
-    const parsed = userInputSchema.safeParse(raw);
-    if (!parsed.success) throw new ApiError(400, "Les informations du compte sont invalides.");
+    const parsed = parseInput(userInputSchema, raw);
     const input: ManagedAccountInput = {
-      ...parsed.data,
-      email: parsed.data.email || undefined,
+      ...parsed,
+      email: parsed.email || undefined,
       ...(session.user.role === Role.DEPARTMENT_HEAD
         ? { departmentId: session.user.departmentId ?? undefined }
         : {}),
@@ -264,9 +260,7 @@ export async function PATCH(request: Request) {
     assertManager(session);
 
     const raw = await request.json().catch(() => null);
-    const parsed = mutationSchema.safeParse(raw);
-    if (!parsed.success) throw new ApiError(400, "Les informations de mise à jour sont invalides.");
-    const data = parsed.data;
+    const data = parseInput(mutationSchema, raw);
     const target = await prisma.user.findUnique({
       where: { id: data.id },
       select: {
@@ -353,13 +347,13 @@ export async function PATCH(request: Request) {
     }
 
     if (data.departmentId !== undefined && session.user.role !== Role.DIRECTOR) {
-      throw new ApiError(403, "Vous ne pouvez pas transférer un compte vers un autre département.");
+      throw fieldError(403, "departmentId", "Vous ne pouvez pas transférer un compte vers un autre département.");
     }
     if (target.role === Role.DEPARTMENT_HEAD && data.departmentId !== undefined && data.departmentId !== target.departmentId) {
-      throw new ApiError(400, "L’affectation du chef de département se modifie depuis la gestion des départements.");
+      throw fieldError(400, "departmentId", "L’affectation du chef de département se modifie depuis la gestion des départements.");
     }
     const departmentId = data.departmentId === undefined ? target.departmentId : data.departmentId;
-    if (!departmentId) throw new ApiError(400, "Le compte doit rester rattaché à un département.");
+    if (!departmentId) throw fieldError(400, "departmentId", "Le compte doit rester rattaché à un département.");
     const changedFields = Object.keys(data).filter((key) => key !== "id" && key !== "action");
 
     const updated = await prisma.$transaction(async (transaction) => {
@@ -368,30 +362,25 @@ export async function PATCH(request: Request) {
         : data.academicClassId;
       const groupId = data.groupId === undefined ? target.groupId : data.groupId;
       let specialtyId = data.specialtyId === undefined ? target.specialtyId : data.specialtyId;
-      let yearLevel: number | null | undefined;
-      let groupName: string | null | undefined;
-      let program = data.program;
 
       if (target.role === Role.STUDENT) {
         if (academicClassId) {
           const academicClass = await transaction.academicClass.findFirst({
             where: { id: academicClassId, specialty: { departmentId } },
-            select: { id: true, specialtyId: true, yearLevel: true },
+            select: { id: true, specialtyId: true },
           });
-          if (!academicClass) throw new ApiError(400, "La classe doit appartenir au département du compte.");
+          if (!academicClass) throw fieldError(400, "academicClassId", "Cette classe n’appartient pas au département du compte.");
           if (specialtyId && specialtyId !== academicClass.specialtyId) {
-            throw new ApiError(400, "La spécialité ne correspond pas à la classe.");
+            throw fieldError(400, "specialtyId", "Cette spécialité ne correspond pas à la classe.");
           }
           specialtyId = academicClass.specialtyId;
-          yearLevel = academicClass.yearLevel;
         }
         if (specialtyId) {
           const specialty = await transaction.specialty.findFirst({
             where: { id: specialtyId, departmentId },
-            select: { name: true },
+            select: { id: true },
           });
-          if (!specialty) throw new ApiError(400, "La spécialité doit appartenir au département du compte.");
-          if (program === undefined) program = specialty.name;
+          if (!specialty) throw fieldError(400, "specialtyId", "Cette spécialité n’appartient pas au département du compte.");
         }
         if (groupId) {
           const group = await transaction.studentGroup.findFirst({
@@ -404,38 +393,33 @@ export async function PATCH(request: Request) {
             },
             select: {
               id: true,
-              code: true,
               academicClassId: true,
-              academicClass: { select: { specialtyId: true, yearLevel: true } },
+              academicClass: { select: { specialtyId: true } },
             },
           });
           if (!group || (academicClassId && group.academicClassId !== academicClassId)) {
-            throw new ApiError(400, "Le groupe doit appartenir à la classe du compte.");
+            throw fieldError(400, "groupId", "Ce groupe n’appartient pas à la classe du compte.");
           }
           if (!academicClassId) {
             academicClassId = group.academicClassId;
             if (specialtyId && specialtyId !== group.academicClass.specialtyId) {
-              throw new ApiError(400, "Le groupe ne correspond pas à la spécialité du compte.");
+              throw fieldError(400, "groupId", "Ce groupe ne correspond pas à la spécialité du compte.");
             }
             specialtyId = group.academicClass.specialtyId;
-            yearLevel = group.academicClass.yearLevel;
-            if (program === undefined) {
-              const specialty = await transaction.specialty.findUnique({
-                where: { id: specialtyId },
-                select: { name: true },
-              });
-              program = specialty?.name ?? null;
-            }
           }
-          groupName = group.code;
         }
       } else if (data.academicClassId !== undefined || data.specialtyId !== undefined || data.groupId !== undefined) {
-        throw new ApiError(400, "Les affectations de classe sont réservées aux étudiants.");
+        const message = "Les affectations de classe sont réservées aux étudiants.";
+        throw new ApiError(400, message, {
+          ...(data.academicClassId !== undefined ? { academicClassId: message } : {}),
+          ...(data.specialtyId !== undefined ? { specialtyId: message } : {}),
+          ...(data.groupId !== undefined ? { groupId: message } : {}),
+        });
       }
 
       let courseIds: string[] | undefined;
       if (data.courseIds !== undefined) {
-        if (target.role !== Role.PROFESSOR) throw new ApiError(400, "Seuls les enseignants peuvent recevoir des cours.");
+        if (target.role !== Role.PROFESSOR) throw fieldError(400, "courseIds", "Seuls les enseignants peuvent recevoir des cours.");
         const uniqueCourseIds = [...new Set(data.courseIds)];
         const courses = await transaction.course.findMany({
           where: {
@@ -445,7 +429,7 @@ export async function PATCH(request: Request) {
           select: { id: true, departmentId: true },
         });
         if (courses.length !== uniqueCourseIds.length || courses.some((course) => course.departmentId !== departmentId)) {
-          throw new ApiError(400, "Une affectation de cours est invalide ou hors département.");
+          throw fieldError(400, "courseIds", "Une affectation de cours est invalide ou hors département.");
         }
         courseIds = uniqueCourseIds;
       }
@@ -459,15 +443,7 @@ export async function PATCH(request: Request) {
           ...(data.address !== undefined ? { address: data.address } : {}),
           ...(session.user.role === Role.DIRECTOR && departmentId !== target.departmentId ? { departmentId } : {}),
           ...(target.role === Role.STUDENT
-            ? {
-              ...(program !== undefined ? { program } : {}),
-              specialtyId,
-              academicClassId,
-              groupId,
-                ...(yearLevel !== undefined ? { yearLevel } : {}),
-                ...(groupName !== undefined ? { groupName } : {}),
-                ...(data.groupId === null ? { groupName: null } : {}),
-              }
+            ? { specialtyId, academicClassId, groupId }
             : {}),
         },
         select: { id: true, name: true, email: true, role: true, departmentId: true },

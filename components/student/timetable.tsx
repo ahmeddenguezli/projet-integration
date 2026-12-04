@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { TIME_SLOTS } from "@/lib/time-slots";
 import { weekDays } from "@/lib/student";
 
 export function Timetable() {
@@ -45,8 +46,9 @@ export function Timetable() {
         <ul className="mt-4 flex flex-col gap-3">
           {day.sessions.map((session) => (
             <li key={session.start} className="flex items-center gap-3 rounded-lg bg-surface p-3">
-              <span className="w-[47px] shrink-0 leading-[1.45]">
-                <span className="block text-[13px] font-bold text-ink">{session.start}</span>
+              <span className="w-[52px] shrink-0 leading-[1.45]">
+                <span className="block text-[13px] font-bold text-ink">{slotOfStart(session.start)}</span>
+                <span className="block text-[10px] text-ink">{session.start}</span>
                 <span className="block text-[10px] text-muted">{session.end}</span>
               </span>
               <span className="h-[42px] w-[3px] shrink-0 rounded-sm bg-brand" />
@@ -67,4 +69,9 @@ export function Timetable() {
       </Link>
     </section>
   );
+}
+
+function slotOfStart(start: string) {
+  const slot = TIME_SLOTS.find((item) => item.start === start);
+  return slot ? `S${slot.number}` : start;
 }

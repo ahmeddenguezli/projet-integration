@@ -16,7 +16,9 @@ import {
 } from "@/lib/authorization";
 import type { AuthenticatedSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { studentTrack } from "@/lib/academic-track";
 import { getServiceHref, serviceGroups } from "@/lib/services";
+import { slotLabel } from "@/lib/time-slots";
 
 export type PortalRecord = {
   id: string;
@@ -39,12 +41,19 @@ function dateLabel(date: Date | null | undefined) {
   }).format(date);
 }
 
-function timeLabel(date: Date) {
+/** Date sans heure (colonne @db.Date) : toujours lue en UTC pour éviter tout décalage de jour. */
+function dayLabel(date: Date) {
   return new Intl.DateTimeFormat("fr-FR", {
-    hour: "2-digit",
-    minute: "2-digit",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
     timeZone: "UTC",
   }).format(date);
+}
+
+function startOfTodayUtc() {
+  const now = new Date();
+  return new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
 }
 
 function requestStatusLabel(status: RequestStatus) {
@@ -88,6 +97,10 @@ function assertManagementPage(session: AuthenticatedSession, resource: string) {
     "inscriptions",
     "indicateurs",
     "groupes",
+    "semestres",
+    "annees",
+    "specialites",
+    "batiments",
   ];
   if (departmentManagement.includes(resource)) {
     requireRoles(session, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
@@ -135,6 +148,7 @@ export async function loadPortalData(
           specialty: true,
         },
       });
+      const track = studentTrack(profile);
       return {
         profile: {
           id: profile.id,
@@ -145,9 +159,7 @@ export async function loadPortalData(
           staffNumber: profile.staffNumber,
           phone: profile.phone,
           address: profile.address,
-          program: profile.program,
-          yearLevel: profile.yearLevel,
-          groupName: profile.groupName,
+          ...track,
           department: profile.department?.name ?? "ISET de Radès",
           specialty: profile.specialty?.name ?? null,
           academicClass: profile.academicClass
@@ -158,7 +170,7 @@ export async function loadPortalData(
         records: [
           record(profile.id, profile.name, profile.role, "Compte actif", "Actif", "Personnel"),
           ...(profile.studentNumber
-            ? [record(profile.id, "Identifiant étudiant", profile.studentNumber, profile.program ?? "", "Vérifié", "Scolarité")]
+            ? [record(profile.id, "Identifiant étudiant", profile.studentNumber, track.program ?? "", "Vérifié", "Scolarité")]
             : []),
           ...(profile.staffNumber
             ? [record(profile.id, "Identifiant professionnel", profile.staffNumber, profile.department?.name ?? "", "Vérifié", "Scolarité")]
@@ -167,7 +179,7 @@ export async function loadPortalData(
           ...(profile.address ? [record(profile.id, "Adresse", profile.address, "Profil", "À jour", "Personnel")] : []),
           ...(profile.specialty ? [record(profile.id, "Spécialité", profile.specialty.name, profile.department?.name ?? "", "Affectée", "Scolarité")] : []),
           ...(profile.academicClass
-            ? [record(profile.id, "Classe et groupe", `${profile.academicClass.code} · ${profile.studentGroup?.code ?? profile.groupName ?? "Groupe à confirmer"}`, profile.academicClass.academicYear.label, "Inscrit", "Scolarité")]
+            ? [record(profile.id, "Classe et groupe", `${profile.academicClass.code} · ${track.groupName ?? "Groupe à confirmer"}`, profile.academicClass.academicYear.label, "Inscrit", "Scolarité")]
             : []),
         ],
       };
@@ -179,20 +191,21 @@ export async function loadPortalData(
         include: {
           department: true,
           specialty: true,
+          semesterRef: { include: { academicYear: true } },
           assignments: { include: { professor: true } },
           _count: { select: { enrollments: true, materials: true } },
         },
-        orderBy: [{ semester: "asc" }, { title: "asc" }],
+        orderBy: [{ semesterRef: { number: "asc" } }, { title: "asc" }],
       });
       return {
         records: courses.map((course) =>
           record(
             course.id,
             course.title,
-            `${course.code} · ${course.assignments.map((item) => item.professor.name).join(", ") || course.department.name} · ${course.specialty?.name ?? course.program} · ${course.credits} crédits · Coef. ${course.coefficient.toString()} · ${course._count.enrollments} étudiant(s) · ${course._count.materials} ressource(s)`,
-            `Semestre ${course.semester} · ${course.academicYear}`,
+            `${course.code} · ${course.assignments.map((item) => item.professor.name).join(", ") || course.department.name} · ${course.specialty?.name ?? course.department.name} · ${course.credits} crédits · Coef. ${course.coefficient.toString()} · ${course._count.enrollments} étudiant(s) · ${course._count.materials} ressource(s)`,
+            `Semestre ${course.semesterRef.number} · ${course.semesterRef.academicYear.label}`,
             "Actif",
-            course.program,
+            course.specialty?.name ?? "Cours",
           ),
         ),
       };
@@ -205,8 +218,8 @@ export async function loadPortalData(
           ...(user.role === Role.STUDENT
             ? {
                 OR: [
-                  { groupName: null },
-                  { groupName: user.groupName ?? "" },
+                  { groupId: null },
+                  ...(user.groupId ? [{ groupId: user.groupId }] : []),
                 ],
               }
             : {}),
@@ -214,16 +227,17 @@ export async function loadPortalData(
         include: {
           course: { include: { assignments: { include: { professor: true } } } },
           room: { include: { buildingRef: true } },
+          studentGroup: true,
         },
-        orderBy: [{ weekday: "asc" }, { startsAt: "asc" }],
+        orderBy: [{ weekday: "asc" }, { slot: "asc" }],
       });
       return {
         records: entries.map((entry) =>
           record(
             entry.id,
             entry.course.title,
-            `${entry.sessionType} · ${entry.course.assignments.map((item) => item.professor.name).join(", ") || "Enseignant à confirmer"} · ${entry.room?.code ?? "Salle à confirmer"}${entry.room?.buildingRef ? ` · ${entry.room.buildingRef.name}` : ""} · ${entry.groupName ?? ""}`,
-            `${dayLabels[entry.weekday] ?? "Jour à confirmer"} · ${timeLabel(entry.startsAt)}–${timeLabel(entry.endsAt)}`,
+            `${entry.sessionType} · ${entry.course.assignments.map((item) => item.professor.name).join(", ") || "Enseignant à confirmer"} · ${entry.room?.code ?? "Salle à confirmer"}${entry.room ? ` · ${entry.room.buildingRef.name}` : ""} · ${entry.studentGroup?.code ?? "Tous les groupes"}`,
+            `${dayLabels[entry.weekday] ?? "Jour à confirmer"} · ${slotLabel(entry.slot)}`,
             "Confirmé",
             entry.sessionType,
           ),
@@ -235,19 +249,19 @@ export async function loadPortalData(
       const exams = await prisma.exam.findMany({
         where: { course: courseScope(session) },
         include: {
-          course: true,
+          course: { include: { specialty: true } },
           room: true,
           proctors: { include: { professor: { select: { name: true } } } },
         },
-        orderBy: { startsAt: "asc" },
+        orderBy: [{ examDate: "asc" }, { slot: "asc" }],
       });
       return {
         records: exams.map((exam) =>
           record(
             exam.id,
             exam.title,
-            `${exam.course.title} · ${exam.course.program} · ${exam.room?.code ?? "Salle à confirmer"}${exam.proctors.length ? ` · Surveillant(s) : ${exam.proctors.map(({ professor }) => professor.name).join(", ")}` : ""}`,
-            `${dateLabel(exam.startsAt)} · ${timeLabel(exam.startsAt)} · ${exam.durationMin} min`,
+            `${exam.course.title} · ${exam.course.specialty?.name ?? ""} · ${exam.room?.code ?? "Salle à confirmer"}${exam.proctors.length ? ` · Surveillant(s) : ${exam.proctors.map(({ professor }) => professor.name).join(", ")}` : ""}`,
+            `${dayLabel(exam.examDate)} · ${slotLabel(exam.slot)}`,
             exam.status === "PUBLISHED" ? "Publié" : exam.status,
             exam.type,
           ),
@@ -273,8 +287,11 @@ export async function loadPortalData(
                   : user.role === Role.DIRECTOR
                     ? {}
                     : { student: { departmentId: userDepartmentId(session) } },
-              include: { student: true },
-              orderBy: [{ academicYear: "desc" }, { semester: "asc" }],
+              include: { student: true, semesterRef: { include: { academicYear: true } } },
+              orderBy: [
+                { semesterRef: { academicYear: { startsAt: "desc" } } },
+                { semesterRef: { number: "asc" } },
+              ],
             })
           : Promise.resolve([]),
       ]);
@@ -293,7 +310,7 @@ export async function loadPortalData(
           ...deliberations.map((deliberation) =>
             record(
               deliberation.id,
-              `Délibération · Semestre ${deliberation.semester} · ${deliberation.academicYear}`,
+              `Délibération · Semestre ${deliberation.semesterRef.number} · ${deliberation.semesterRef.academicYear.label}`,
               `${deliberation.student.name} · ${deliberation.comment ?? "Décision académique"}`,
               dateLabel(deliberation.deliberatedAt),
               deliberation.decision,
@@ -466,7 +483,7 @@ export async function loadPortalData(
                       },
                     ],
                   },
-            include: { offer: true, student: true },
+            include: { offer: { include: { companyRef: true } }, student: true },
             orderBy: { createdAt: "desc" },
           }),
           resource === "stages" && user.role === Role.STUDENT
@@ -481,7 +498,7 @@ export async function loadPortalData(
             ...applications.map((application) =>
               record(
                 application.id,
-                `${application.offer.title} · ${application.offer.company}`,
+                `${application.offer.title} · ${application.offer.companyRef.name}`,
                 `${application.offer.location} · ${application.offer.offerType}${user.role === Role.STUDENT ? "" : ` · ${application.student.name}`}`,
                 dateLabel(application.createdAt),
                 applicationStatusLabel(application.status),
@@ -502,13 +519,14 @@ export async function loadPortalData(
             : user.role === Role.DIRECTOR
               ? {}
               : { departmentId: userDepartmentId(session) },
+        include: { companyRef: true },
         orderBy: { createdAt: "desc" },
       });
       return {
         records: offers.map((offer) =>
           record(
             offer.id,
-            `${offer.title} · ${offer.company}`,
+            `${offer.title} · ${offer.companyRef.name}`,
             `${offer.location} · ${offer.description}`,
             dateLabel(offer.createdAt),
             offer.published ? "Publié" : "Brouillon",
@@ -599,10 +617,13 @@ export async function loadPortalData(
       const plans = await prisma.studyPlan.findMany({
         where: {
           ...(user.role === Role.DIRECTOR ? {} : { departmentId: userDepartmentId(session) }),
-          ...(user.program ? { program: user.program } : {}),
+          ...(user.specialtyId ? { specialtyId: user.specialtyId } : {}),
         },
-        include: { courses: { include: { course: true }, orderBy: { semester: "asc" } } },
-        orderBy: [{ academicYear: "desc" }, { title: "asc" }],
+        include: {
+          academicYearRef: true,
+          courses: { include: { course: true }, orderBy: { semester: "asc" } },
+        },
+        orderBy: [{ academicYearRef: { startsAt: "desc" } }, { title: "asc" }],
       });
       return {
         records: plans.flatMap((plan) =>
@@ -611,7 +632,7 @@ export async function loadPortalData(
               entry.id,
               `${plan.title} · ${entry.course.title}`,
               `${entry.course.code} · ${entry.course.credits} crédits · ${entry.required ? "Obligatoire" : "Optionnel"}`,
-              plan.academicYear,
+              plan.academicYearRef.label,
               "Actif",
               `Semestre ${entry.semester}`,
             ),
@@ -638,6 +659,7 @@ export async function loadPortalData(
             user.role === Role.DIRECTOR
               ? {}
               : { OR: [{ departmentId: null }, { departmentId: userDepartmentId(session) }] },
+          include: { academicYearRef: true },
           orderBy: { startsAt: "asc" },
         }),
       ]);
@@ -657,7 +679,7 @@ export async function loadPortalData(
             record(
               entry.id,
               entry.title,
-              entry.description ?? `Année universitaire ${entry.academicYear}`,
+              entry.description ?? `Année universitaire ${entry.academicYearRef.label}`,
               `${dateLabel(entry.startsAt)}${entry.endsAt ? ` – ${dateLabel(entry.endsAt)}` : ""}`,
               "Au calendrier",
               entry.entryType,
@@ -755,21 +777,25 @@ export async function loadPortalData(
         where: studentWhere,
         include: {
           department: true,
+          specialty: true,
+          academicClass: true,
+          studentGroup: true,
           _count: { select: { enrollments: true, attendanceRecords: true } },
         },
         orderBy: { name: "asc" },
       });
       return {
-        records: students.map((student) =>
-          record(
+        records: students.map((student) => {
+          const track = studentTrack(student);
+          return record(
             student.id,
             `${student.name} · ${student.studentNumber ?? "Identifiant non renseigné"}`,
-            `${student.program ?? student.department?.name ?? ""} · ${student.groupName ?? ""} · ${student._count.enrollments} cours · ${student._count.attendanceRecords} appel(s)`,
-            student.yearLevel ? `Niveau ${student.yearLevel}` : "Parcours",
+            `${track.program ?? student.department?.name ?? ""} · ${track.groupName ?? ""} · ${student._count.enrollments} cours · ${student._count.attendanceRecords} appel(s)`,
+            track.yearLevel ? `Niveau ${track.yearLevel}` : "Parcours",
             "Inscrit",
-            student.groupName ?? "Étudiant",
-          ),
-        ),
+            track.groupName ?? "Étudiant",
+          );
+        }),
       };
     }
 
@@ -779,18 +805,22 @@ export async function loadPortalData(
           user.role === Role.DIRECTOR
             ? {}
             : { course: { departmentId: userDepartmentId(session) } },
-        include: { student: true, course: true },
-        orderBy: [{ academicYear: "desc" }, { student: { name: "asc" } }],
+        include: {
+          student: { include: { studentGroup: true } },
+          course: { include: { specialty: true } },
+          academicYearRef: true,
+        },
+        orderBy: [{ academicYearRef: { startsAt: "desc" } }, { student: { name: "asc" } }],
       });
       return {
         records: enrollments.map((enrollment) =>
           record(
             enrollment.id,
             `${enrollment.student.name} · ${enrollment.student.studentNumber ?? ""}`,
-            `${enrollment.course.title} · ${enrollment.groupName ?? "Groupe non attribué"}`,
-            enrollment.academicYear,
+            `${enrollment.course.title} · ${enrollment.student.studentGroup?.code ?? "Groupe non attribué"}`,
+            enrollment.academicYearRef.label,
             "Validée",
-            enrollment.course.program,
+            enrollment.course.specialty?.name ?? "Cours",
           ),
         ),
       };
@@ -818,6 +848,58 @@ export async function loadPortalData(
       };
     }
 
+    // Listes de référence utilisées par les formulaires (listes déroulantes).
+    case "semestres": {
+      const semesters = await prisma.semester.findMany({
+        include: { academicYear: true },
+        orderBy: [{ academicYear: { startsAt: "desc" } }, { number: "asc" }],
+      });
+      return {
+        records: semesters.map((semester) =>
+          record(
+            semester.id,
+            `${semester.academicYear.label} · ${semester.name}`,
+            semester.academicYear.isCurrent ? "Année en cours" : "",
+            semester.number.toString(),
+            "Disponible",
+            "Semestre",
+          ),
+        ),
+      };
+    }
+
+    case "annees": {
+      const years = await prisma.academicYear.findMany({ orderBy: { startsAt: "desc" } });
+      return {
+        records: years.map((year) =>
+          record(year.id, year.label, year.isCurrent ? "Année en cours" : "", "", "Disponible", "Année universitaire"),
+        ),
+      };
+    }
+
+    case "specialites": {
+      const specialties = await prisma.specialty.findMany({
+        where: user.role === Role.DIRECTOR ? {} : { departmentId: userDepartmentId(session) },
+        include: { department: true },
+        orderBy: [{ department: { name: "asc" } }, { name: "asc" }],
+      });
+      return {
+        records: specialties.map((specialty) =>
+          // `category` porte l'identifiant du département pour filtrer la liste dans les formulaires.
+          record(specialty.id, specialty.name, `${specialty.department.name} · ${specialty.code}`, "", "Disponible", specialty.departmentId),
+        ),
+      };
+    }
+
+    case "batiments": {
+      const buildings = await prisma.building.findMany({ orderBy: { name: "asc" } });
+      return {
+        records: buildings.map((building) =>
+          record(building.id, building.name, building.campus, "", "Disponible", "Bâtiment"),
+        ),
+      };
+    }
+
     case "salles": {
       requireRoles(session, Role.PROFESSOR, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
       const rooms = await prisma.room.findMany({
@@ -825,8 +907,8 @@ export async function loadPortalData(
           ? {}
           : {
               OR: [
-                { buildingId: null },
-                { buildingRef: { is: { departmentId: userDepartmentId(session) } } },
+                { buildingRef: { departmentId: null } },
+                { buildingRef: { departmentId: userDepartmentId(session) } },
               ],
             },
         include: { buildingRef: true },
@@ -837,7 +919,7 @@ export async function loadPortalData(
           record(
             room.id,
             room.code,
-            room.buildingRef?.name ?? room.building,
+            room.buildingRef.name,
             `${room.capacity} places`,
             "Disponible",
             "Salle",
@@ -850,7 +932,12 @@ export async function loadPortalData(
       const [courses, pendingRequests, upcomingExams] = await Promise.all([
         prisma.course.findMany({
           where: courseScope(session),
-          include: { department: true, _count: { select: { enrollments: true } } },
+          include: {
+            department: true,
+            specialty: true,
+            semesterRef: { include: { academicYear: true } },
+            _count: { select: { enrollments: true } },
+          },
           orderBy: { title: "asc" },
         }),
         prisma.onlineRequest.findMany({
@@ -861,22 +948,22 @@ export async function loadPortalData(
           orderBy: { createdAt: "desc" },
         }),
         prisma.exam.findMany({
-          where: { course: courseScope(session), startsAt: { gte: new Date() } },
+          where: { course: courseScope(session), examDate: { gte: startOfTodayUtc() } },
           include: { course: true },
-          orderBy: { startsAt: "asc" },
+          orderBy: [{ examDate: "asc" }, { slot: "asc" }],
           take: 20,
         }),
       ]);
       return {
         records: [
           ...courses.map((course) =>
-            record(course.id, course.title, `${course.department.name} · ${course._count.enrollments} inscription(s)`, course.academicYear, "Cours actif", course.program),
+            record(course.id, course.title, `${course.department.name} · ${course._count.enrollments} inscription(s)`, course.semesterRef.academicYear.label, "Cours actif", course.specialty?.name ?? "Cours"),
           ),
           ...pendingRequests.map((request) =>
             record(request.id, request.title, request.details, dateLabel(request.createdAt), requestStatusLabel(request.status), "Demande"),
           ),
           ...upcomingExams.map((exam) =>
-            record(exam.id, exam.title, exam.course.title, dateLabel(exam.startsAt), exam.status, "Examen"),
+            record(exam.id, exam.title, exam.course.title, `${dayLabel(exam.examDate)} · ${slotLabel(exam.slot)}`, exam.status, "Examen"),
           ),
         ],
       };

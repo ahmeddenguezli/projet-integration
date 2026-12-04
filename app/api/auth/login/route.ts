@@ -4,10 +4,19 @@ import { z } from "zod";
 import { createSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { hashPassword, verifyPassword } from "@/lib/password";
+import { VALIDATION_SUMMARY, zodFieldErrors } from "@/lib/validation";
 
 const credentialsSchema = z.object({
-  email: z.string().trim().email().max(320),
-  password: z.string().min(1).max(128),
+  email: z
+    .string({ error: "L’adresse e-mail est obligatoire." })
+    .trim()
+    .min(1, "L’adresse e-mail est obligatoire.")
+    .email("Adresse e-mail invalide (ex. nom@iset.rnu.tn).")
+    .max(320, "L’adresse e-mail est trop longue (320 caractères maximum)."),
+  password: z
+    .string({ error: "Le mot de passe est obligatoire." })
+    .min(1, "Le mot de passe est obligatoire.")
+    .max(128, "Le mot de passe est trop long (128 caractères maximum)."),
 });
 
 const lockoutWindowMs = 15 * 60 * 1000;
@@ -24,7 +33,10 @@ export async function POST(request: Request) {
 
   const parsed = credentialsSchema.safeParse(input);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Adresse e-mail ou mot de passe invalide." }, { status: 400 });
+    return NextResponse.json(
+      { error: VALIDATION_SUMMARY, fields: zodFieldErrors(parsed.error) },
+      { status: 400 },
+    );
   }
 
   const email = parsed.data.email.toLocaleLowerCase("en-US");

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { Role, type Prisma, type User } from "@prisma/client";
 import nodemailer from "nodemailer";
-import { ApiError } from "@/lib/api-response";
+import { ApiError, fieldError } from "@/lib/api-response";
 import { canCreateAccountRole } from "@/lib/authorization";
 import { prisma } from "@/lib/db";
 import { hashPassword } from "@/lib/password";
@@ -15,7 +15,6 @@ export type ManagedAccountInput = {
   staffNumber?: string;
   phone?: string;
   address?: string;
-  program?: string;
   academicClassId?: string;
   specialtyId?: string;
   groupId?: string;
@@ -44,7 +43,7 @@ export async function resolveInstitutionalEmail(
   const requested = email?.trim().toLocaleLowerCase("en-US");
   if (requested) {
     const existing = await transaction.user.findUnique({ where: { email: requested }, select: { id: true } });
-    if (existing) throw new ApiError(409, "Cette adresse e-mail est déjà utilisée.");
+    if (existing) throw fieldError(409, "email", "Cette adresse e-mail est déjà utilisée.");
     return requested;
   }
 
@@ -60,7 +59,7 @@ export async function resolveInstitutionalEmail(
     const existing = await transaction.user.findUnique({ where: { email: candidate }, select: { id: true } });
     if (!existing) return candidate;
   }
-  throw new ApiError(409, "Impossible de générer une adresse institutionnelle unique.");
+  throw fieldError(409, "email", "Impossible de générer une adresse institutionnelle unique : saisissez une adresse e-mail.");
 }
 
 export async function createManagedAccount(
@@ -73,22 +72,19 @@ export async function createManagedAccount(
   }
 
   const departmentId = actor.role === Role.DEPARTMENT_HEAD ? actor.departmentId : input.departmentId;
-  if (!departmentId) throw new ApiError(400, "Un département doit être attribué au compte.");
+  if (!departmentId) throw fieldError(400, "departmentId", "Choisissez le département du compte.");
   const department = await transaction.department.findUnique({
     where: { id: departmentId },
     select: { id: true, name: true, headId: true },
   });
-  if (!department) throw new ApiError(400, "Le département sélectionné n’existe pas.");
+  if (!department) throw fieldError(400, "departmentId", "Ce département n’existe pas.");
   if (input.role === Role.DEPARTMENT_HEAD && department.headId) {
-    throw new ApiError(409, "Ce département possède déjà un chef. Attribuez d’abord le poste depuis la gestion des départements.");
+    throw fieldError(409, "departmentId", "Ce département possède déjà un chef. Attribuez d’abord le poste depuis la gestion des départements.");
   }
 
   let academicClass: { id: string; specialtyId: string; yearLevel: number } | null = null;
   let specialtyId = input.specialtyId || null;
   const groupId = input.groupId || null;
-  let program = input.program?.trim() || null;
-  let yearLevel: number | null = null;
-  let groupName: string | null = null;
 
   if (input.role === Role.STUDENT) {
     if (input.academicClassId) {
@@ -99,21 +95,19 @@ export async function createManagedAccount(
         },
         select: { id: true, specialtyId: true, yearLevel: true },
       });
-      if (!academicClass) throw new ApiError(400, "La classe doit appartenir au département sélectionné.");
+      if (!academicClass) throw fieldError(400, "academicClassId", "Cette classe n’appartient pas au département sélectionné.");
       if (specialtyId && specialtyId !== academicClass.specialtyId) {
-        throw new ApiError(400, "La spécialité ne correspond pas à la classe sélectionnée.");
+        throw fieldError(400, "specialtyId", "Cette spécialité ne correspond pas à la classe sélectionnée.");
       }
       specialtyId = academicClass.specialtyId;
-      yearLevel = academicClass.yearLevel;
     }
 
     if (specialtyId) {
       const specialty = await transaction.specialty.findFirst({
         where: { id: specialtyId, departmentId },
-        select: { name: true },
+        select: { id: true },
       });
-      if (!specialty) throw new ApiError(400, "La spécialité doit appartenir au département sélectionné.");
-      program = specialty.name;
+      if (!specialty) throw fieldError(400, "specialtyId", "Cette spécialité n’appartient pas au département sélectionné.");
     }
 
     if (groupId) {
@@ -128,36 +122,32 @@ export async function createManagedAccount(
         select: { id: true, code: true, academicClassId: true, academicClass: { select: { specialtyId: true } } },
       });
       if (!group || (academicClass && group.academicClassId !== academicClass.id)) {
-        throw new ApiError(400, "Le groupe doit appartenir à la classe sélectionnée.");
+        throw fieldError(400, "groupId", "Ce groupe n’appartient pas à la classe sélectionnée.");
       }
       if (specialtyId && specialtyId !== group.academicClass.specialtyId) {
-        throw new ApiError(400, "Le groupe ne correspond pas à la spécialité sélectionnée.");
+        throw fieldError(400, "groupId", "Ce groupe ne correspond pas à la spécialité sélectionnée.");
       }
       if (!academicClass) {
         academicClass = await transaction.academicClass.findUnique({
           where: { id: group.academicClassId },
           select: { id: true, specialtyId: true, yearLevel: true },
         });
-        if (!academicClass) throw new ApiError(400, "La classe du groupe n’existe plus.");
+        if (!academicClass) throw fieldError(400, "groupId", "La classe de ce groupe n’existe plus.");
         specialtyId = academicClass.specialtyId;
-        yearLevel = academicClass.yearLevel;
-        if (!program) {
-          const specialty = await transaction.specialty.findUnique({
-            where: { id: academicClass.specialtyId },
-            select: { name: true },
-          });
-          program = specialty?.name ?? null;
-        }
       }
-      groupName = group.code;
     }
   } else if (input.academicClassId || input.specialtyId || input.groupId) {
-    throw new ApiError(400, "Les affectations de classe et de groupe sont réservées aux étudiants.");
+    const message = "Les affectations de classe et de groupe sont réservées aux étudiants.";
+    throw new ApiError(400, message, {
+      ...(input.academicClassId ? { academicClassId: message } : {}),
+      ...(input.specialtyId ? { specialtyId: message } : {}),
+      ...(input.groupId ? { groupId: message } : {}),
+    });
   }
 
   const courseCodes = [...new Set(input.courseCodes ?? [])];
   if (input.role !== Role.PROFESSOR && courseCodes.length) {
-    throw new ApiError(400, "Seuls les enseignants peuvent recevoir des affectations de cours.");
+    throw fieldError(400, "courseCodes", "Seuls les enseignants peuvent recevoir des affectations de cours.");
   }
   const courses = courseCodes.length
     ? await transaction.course.findMany({
@@ -166,7 +156,7 @@ export async function createManagedAccount(
       })
     : [];
   if (courses.length !== courseCodes.length) {
-    throw new ApiError(400, "Un ou plusieurs codes de cours sont invalides ou hors département.");
+    throw fieldError(400, "courseCodes", "Un ou plusieurs codes de cours sont invalides ou hors département.");
   }
 
   const email = await resolveInstitutionalEmail(transaction, input.name, input.email);
@@ -183,12 +173,9 @@ export async function createManagedAccount(
       staffNumber: input.role !== Role.STUDENT ? input.staffNumber?.trim() || null : null,
       phone: input.phone?.trim() || null,
       address: input.address?.trim() || null,
-      program: input.role === Role.STUDENT ? program : null,
-      yearLevel,
       academicClassId: academicClass?.id ?? null,
       specialtyId,
       groupId,
-      groupName,
       courseAssignments: courses.length
         ? { create: courses.map((course) => ({ course: { connect: { id: course.id } } })) }
         : undefined,

@@ -1,4 +1,5 @@
 import { redirect } from "next/navigation";
+import { studentTrack } from "@/lib/academic-track";
 import { AppShell } from "@/components/portal/AppShell";
 import { StudentDashboard } from "@/components/student/StudentDashboard";
 import { getCurrentSession } from "@/lib/auth";
@@ -24,9 +25,7 @@ export default async function Home() {
       <StudentDashboard
         user={{
           name: session.user.name,
-          program: session.user.program,
-          yearLevel: session.user.yearLevel,
-          groupName: session.user.groupName,
+          ...studentTrack(session.user),
         }}
       />
     </AppShell>

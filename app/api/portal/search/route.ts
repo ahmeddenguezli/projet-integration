@@ -112,7 +112,7 @@ export async function GET(request: Request) {
       }),
       prisma.internshipOffer.findMany({
         where: {
-          AND: [offerScope, { OR: [{ title: text }, { company: text }, { description: text }] }],
+          AND: [offerScope, { OR: [{ title: text }, { companyRef: { name: text } }, { description: text }] }],
         },
         select: { title: true },
         take: 5,

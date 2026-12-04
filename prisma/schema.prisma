@@ -58,7 +58,6 @@ model Department {
   buildings        Building[]
   companies        Company[]
   studyPlans       StudyPlan[]
-  scheduleEntries  ScheduleEntry[]
   announcements    Announcement[]
   requests         OnlineRequest[]
   complaints       Complaint[]
@@ -82,9 +81,6 @@ model User {
   staffNumber        String?                   @unique @db.VarChar(40)
   phone              String?                   @db.VarChar(40)
   address            String?
-  program            String?                   @db.VarChar(160)
-  yearLevel          Int?
-  groupName          String?                   @db.VarChar(40)
   departmentId       String?                   @db.Uuid
   academicClassId    String?                   @db.Uuid
   groupId            String?                   @db.Uuid
@@ -153,10 +149,8 @@ model AcademicYear {
   isCurrent       Boolean                 @default(false)
   semesters       Semester[]
   classes         AcademicClass[]
-  courses         Course[]
   enrollments     Enrollment[]
   studyPlans      StudyPlan[]
-  deliberations   AcademicDeliberation[]
   calendarEntries AcademicCalendarEntry[]
   createdAt       DateTime                @default(now())
   updatedAt       DateTime                @updatedAt
@@ -189,6 +183,7 @@ model Specialty {
   classes      AcademicClass[]
   students     User[]
   courses      Course[]
+  studyPlans   StudyPlan[]
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @updatedAt
 
@@ -232,16 +227,11 @@ model Course {
   description     String?
   credits         Int                 @default(0)
   coefficient     Decimal             @default(1) @db.Decimal(4, 2)
-  semester        Int
-  academicYear    String              @db.VarChar(20)
-  program         String              @db.VarChar(160)
   departmentId    String              @db.Uuid
-  academicYearId  String?             @db.Uuid
-  semesterId      String?             @db.Uuid
+  semesterId      String              @db.Uuid
   specialtyId     String?             @db.Uuid
   department      Department          @relation(fields: [departmentId], references: [id], onDelete: Restrict)
-  academicYearRef AcademicYear?       @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
-  semesterRef     Semester?           @relation(fields: [semesterId], references: [id], onDelete: SetNull)
+  semesterRef     Semester            @relation(fields: [semesterId], references: [id], onDelete: Restrict)
   specialty       Specialty?          @relation(fields: [specialtyId], references: [id], onDelete: SetNull)
   assignments     CourseAssignment[]
   enrollments     Enrollment[]
@@ -254,8 +244,8 @@ model Course {
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
 
-  @@index([departmentId, academicYear, semester])
-  @@index([academicYearId, semesterId, specialtyId])
+  @@index([departmentId, semesterId])
+  @@index([semesterId, specialtyId])
 }
 
 model CourseAssignment {
@@ -274,32 +264,30 @@ model Enrollment {
   id              String        @id @default(uuid()) @db.Uuid
   studentId       String        @db.Uuid
   courseId        String        @db.Uuid
-  academicYear    String        @db.VarChar(20)
-  academicYearId  String?       @db.Uuid
-  groupName       String?       @db.VarChar(40)
+  academicYearId  String        @db.Uuid
   student         User          @relation(fields: [studentId], references: [id], onDelete: Cascade)
   course          Course        @relation(fields: [courseId], references: [id], onDelete: Cascade)
-  academicYearRef AcademicYear? @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
+  academicYearRef AcademicYear  @relation(fields: [academicYearId], references: [id], onDelete: Restrict)
   enrolledAt      DateTime      @default(now())
 
-  @@unique([studentId, courseId, academicYear])
-  @@index([courseId, groupName])
+  @@unique([studentId, courseId, academicYearId])
+  @@index([courseId])
 }
 
 model StudyPlan {
   id              String            @id @default(uuid()) @db.Uuid
   title           String            @db.VarChar(180)
-  program         String            @db.VarChar(160)
-  academicYear    String            @db.VarChar(20)
-  academicYearId  String?           @db.Uuid
+  academicYearId  String            @db.Uuid
+  specialtyId     String            @db.Uuid
   departmentId    String            @db.Uuid
   department      Department        @relation(fields: [departmentId], references: [id], onDelete: Cascade)
-  academicYearRef AcademicYear?     @relation(fields: [academicYearId], references: [id], onDelete: SetNull)
+  academicYearRef AcademicYear      @relation(fields: [academicYearId], references: [id], onDelete: Cascade)
+  specialty       Specialty         @relation(fields: [specialtyId], references: [id], onDelete: Cascade)
   courses         StudyPlanCourse[]
   createdAt       DateTime          @default(now())
   updatedAt       DateTime          @updatedAt
 
-  @@unique([program, academicYear, departmentId])
+  @@unique([specialtyId, academicYearId, departmentId])
 }
 
 model StudyPlanCourse {
@@ -317,10 +305,9 @@ model StudyPlanCourse {
 model Room {
   id              String          @id @default(uuid()) @db.Uuid
   code            String          @unique @db.VarChar(40)
-  building        String          @db.VarChar(100)
-  buildingId      String?         @db.Uuid
+  buildingId      String          @db.Uuid
   capacity        Int
-  buildingRef     Building?       @relation(fields: [buildingId], references: [id], onDelete: SetNull)
+  buildingRef     Building        @relation(fields: [buildingId], references: [id], onDelete: Restrict)
   scheduleEntries ScheduleEntry[]
   exams           Exam[]
 
@@ -342,24 +329,20 @@ model Building {
 model ScheduleEntry {
   id                 String              @id @default(uuid()) @db.Uuid
   courseId           String              @db.Uuid
-  departmentId       String              @db.Uuid
   roomId             String?             @db.Uuid
   weekday            Int
-  startsAt           DateTime            @db.Time(0)
-  endsAt             DateTime            @db.Time(0)
-  groupName          String?             @db.VarChar(40)
+  slot               Int
   groupId            String?             @db.Uuid
   sessionType        String              @default("COURS") @db.VarChar(40)
   course             Course              @relation(fields: [courseId], references: [id], onDelete: Cascade)
-  department         Department          @relation(fields: [departmentId], references: [id], onDelete: Cascade)
   room               Room?               @relation(fields: [roomId], references: [id], onDelete: SetNull)
   studentGroup       StudentGroup?       @relation(fields: [groupId], references: [id], onDelete: SetNull)
   attendanceSessions AttendanceSession[]
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
 
-  @@unique([courseId, weekday, startsAt, groupName])
-  @@index([departmentId, weekday, startsAt])
+  @@unique([courseId, weekday, slot, groupId])
+  @@index([weekday, slot])
   @@index([courseId, weekday])
   @@index([groupId])
 }
@@ -369,8 +352,8 @@ model Exam {
   courseId    String        @db.Uuid
   title       String        @db.VarChar(180)
   type        String        @db.VarChar(60)
-  startsAt    DateTime
-  durationMin Int
+  examDate    DateTime      @db.Date
+  slot        Int
   roomId      String?       @db.Uuid
   status      String        @default("PUBLISHED") @db.VarChar(30)
   course      Course        @relation(fields: [courseId], references: [id], onDelete: Cascade)
@@ -380,7 +363,8 @@ model Exam {
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
 
-  @@index([courseId, startsAt])
+  @@index([courseId, examDate])
+  @@index([examDate, slot])
 }
 
 model ExamProctor {
@@ -439,22 +423,18 @@ model AttendanceSession {
 model AcademicDeliberation {
   id              String       @id @default(uuid()) @db.Uuid
   studentId       String       @db.Uuid
-  academicYearId  String       @db.Uuid
   semesterId      String       @db.Uuid
-  academicYear    String       @db.VarChar(20)
-  semester        Int
   average         Decimal      @db.Decimal(5, 2)
   decision        String       @db.VarChar(80)
   comment         String?
   deliberatedAt   DateTime
   student         User         @relation(fields: [studentId], references: [id], onDelete: Cascade)
-  academicYearRef AcademicYear @relation(fields: [academicYearId], references: [id], onDelete: Cascade)
   semesterRef     Semester     @relation(fields: [semesterId], references: [id], onDelete: Cascade)
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
 
-  @@unique([studentId, academicYear, semester])
-  @@index([academicYear, semester, decision])
+  @@unique([studentId, semesterId])
+  @@index([semesterId, decision])
 }
 
 model AttendanceRecord {
@@ -565,16 +545,15 @@ model Complaint {
 model InternshipOffer {
   id           String                  @id @default(uuid()) @db.Uuid
   title        String                  @db.VarChar(180)
-  company      String                  @db.VarChar(180)
   description  String
   location     String                  @db.VarChar(160)
   offerType    String                  @db.VarChar(40)
   published    Boolean                 @default(false)
   deadline     DateTime?
   departmentId String?                 @db.Uuid
-  companyId    String?                 @db.Uuid
+  companyId    String                  @db.Uuid
   department   Department?             @relation(fields: [departmentId], references: [id], onDelete: SetNull)
-  companyRef   Company?                @relation(fields: [companyId], references: [id], onDelete: SetNull)
+  companyRef   Company                 @relation(fields: [companyId], references: [id], onDelete: Restrict)
   applications InternshipApplication[]
   createdAt    DateTime                @default(now())
   updatedAt    DateTime                @updatedAt
@@ -632,7 +611,6 @@ model AcademicCalendarEntry {
   title           String       @db.VarChar(180)
   description     String?
   entryType       String       @db.VarChar(40)
-  academicYear    String       @db.VarChar(20)
   academicYearId  String       @db.Uuid
   startsAt        DateTime
   endsAt          DateTime?
@@ -642,8 +620,7 @@ model AcademicCalendarEntry {
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
 
-  @@unique([title, academicYear, departmentId])
-  @@index([academicYear, startsAt])
+  @@unique([title, academicYearId, departmentId])
   @@index([academicYearId, startsAt])
   @@index([departmentId, startsAt])
 }

@@ -1,3 +1,5 @@
+import Image from "next/image";
+
 type IconProps = {
   name: string;
   size: number;
@@ -5,7 +7,7 @@ type IconProps = {
 
 export function Icon({ name, size }: IconProps) {
   return (
-    <img
+    <Image
       src={`/icons/${name}.svg`}
       alt=""
       width={size}

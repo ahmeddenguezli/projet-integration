@@ -3,7 +3,7 @@ import { unstable_rethrow } from "next/navigation";
 import { NextResponse } from "next/server";
 import * as XLSX from "@e965/xlsx";
 import { auditCredentialDeliveryFailure, createManagedAccount, deliverTemporaryCredential, type ManagedAccountInput } from "@/lib/account-management";
-import { ApiError, apiErrorResponse, jsonNotAuthenticated } from "@/lib/api-response";
+import { ApiError, apiErrorResponse, fieldError, jsonNotAuthenticated } from "@/lib/api-response";
 import { getCurrentSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 
@@ -36,12 +36,39 @@ function isUuid(value: string) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
-function importError(error: unknown) {
-  if (error instanceof ApiError) return error.message;
-  if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
-    return "Adresse e-mail ou identifiant déjà utilisé.";
+/** Nom de la colonne du fichier correspondant à chaque champ du compte. */
+const COLUMN_LABELS: Record<string, string> = {
+  name: "nom",
+  email: "email",
+  studentNumber: "matricule",
+  staffNumber: "matricule professionnel",
+  phone: "telephone",
+  address: "adresse",
+  specialtyId: "specialite",
+  academicClassId: "classe",
+  groupId: "groupe",
+  courseCodes: "codes cours",
+  departmentId: "departement",
+};
+
+function importError(error: unknown): { column?: string; error: string } {
+  if (error instanceof ApiError) {
+    const field = error.fields ? Object.keys(error.fields)[0] : undefined;
+    return { column: field ? COLUMN_LABELS[field] ?? field : undefined, error: error.message };
   }
-  return "La ligne n’a pas pu être importée. Vérifiez ses informations et ses affectations.";
+  if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
+    const meta = ("meta" in error && error.meta && typeof error.meta === "object" ? error.meta : {}) as {
+      target?: unknown;
+      driverAdapterError?: { cause?: { constraint?: { fields?: unknown } } };
+    };
+    const target = meta.target ?? meta.driverAdapterError?.cause?.constraint?.fields;
+    const field = Array.isArray(target) ? String(target[0]) : typeof target === "string" ? target : undefined;
+    return {
+      column: field ? COLUMN_LABELS[field] ?? field : undefined,
+      error: "Cette valeur est déjà utilisée par un autre compte.",
+    };
+  }
+  return { error: "La ligne n’a pas pu être importée. Vérifiez ses informations et ses affectations." };
 }
 
 export async function POST(request: Request) {
@@ -56,22 +83,22 @@ export async function POST(request: Request) {
     const file = form.get("file");
     const roleValue = form.get("role");
     const departmentValue = form.get("departmentId");
-    if (!(file instanceof File)) throw new ApiError(400, "Sélectionnez un fichier CSV ou Excel.");
+    if (!(file instanceof File)) throw fieldError(400, "file", "Sélectionnez un fichier CSV ou Excel.");
     if (file.size === 0 || file.size > 2 * 1024 * 1024) {
-      throw new ApiError(400, "Le fichier doit contenir au maximum 2 Mo de données.");
+      throw fieldError(400, "file", file.size === 0 ? "Le fichier est vide." : "Le fichier dépasse 2 Mo.");
     }
     if (!/\.(csv|xlsx|xls)$/i.test(file.name)) {
-      throw new ApiError(400, "Format non pris en charge. Utilisez un fichier CSV ou Excel.");
+      throw fieldError(400, "file", "Format non pris en charge. Utilisez un fichier CSV ou Excel.");
     }
     const role = roleValue === Role.STUDENT ? Role.STUDENT : roleValue === Role.PROFESSOR ? Role.PROFESSOR : null;
-    if (!role) throw new ApiError(400, "L’import groupé accepte uniquement les étudiants ou les enseignants.");
+    if (!role) throw fieldError(400, "role", "L’import groupé accepte uniquement les étudiants ou les enseignants.");
     if (session.user.role === Role.DEPARTMENT_HEAD && role !== Role.STUDENT) {
-      throw new ApiError(403, "Un chef de département ne peut importer que des étudiants.");
+      throw fieldError(403, "role", "Un chef de département ne peut importer que des étudiants.");
     }
     const departmentId = session.user.role === Role.DEPARTMENT_HEAD
       ? session.user.departmentId
       : typeof departmentValue === "string" ? departmentValue : null;
-    if (!departmentId) throw new ApiError(400, "Sélectionnez un département.");
+    if (!departmentId) throw fieldError(400, "departmentId", "Sélectionnez un département.");
 
     const workbook = XLSX.read(Buffer.from(await file.arrayBuffer()), { type: "buffer", sheetRows: 502 });
     const firstSheet = workbook.Sheets[workbook.SheetNames[0] ?? ""];
@@ -82,13 +109,13 @@ export async function POST(request: Request) {
 
     const imported: { row: number; name: string; email: string; role: Role; credentialDelivery: string }[] = [];
     const credentials: { row: number; name: string; email: string; temporaryPassword: string }[] = [];
-    const errors: { row: number; name: string; error: string }[] = [];
+    const errors: { row: number; name: string; column?: string; error: string }[] = [];
 
     for (const [index, row] of rows.entries()) {
       const rowNumber = index + 2;
       const name = rowValue(row, "name", "nom", "nom complet", "fullname") ?? "";
       try {
-        if (name.length < 2) throw new ApiError(400, "Nom complet manquant.");
+        if (name.length < 2) throw fieldError(400, "name", "Nom complet manquant ou trop court (2 caractères minimum).");
         const specialtyValue = rowValue(row, "specialtyId", "specialiteid", "specialite", "specialtycode");
         const specialty = specialtyValue
           ? await prisma.specialty.findFirst({
@@ -103,7 +130,7 @@ export async function POST(request: Request) {
               select: { id: true },
             })
           : null;
-        if (specialtyValue && !specialty) throw new ApiError(400, "Spécialité introuvable dans le département.");
+        if (specialtyValue && !specialty) throw fieldError(400, "specialtyId", "Spécialité introuvable dans le département.");
 
         const classValue = rowValue(row, "academicClassId", "classeid", "classe", "classcode");
         const matchingClasses = classValue
@@ -124,10 +151,10 @@ export async function POST(request: Request) {
             })
           : [];
         if (matchingClasses.length > 1) {
-          throw new ApiError(400, "La classe est ambiguë. Indiquez également le code ou le nom de la spécialité.");
+          throw fieldError(400, "academicClassId", "La classe est ambiguë. Indiquez également le code ou le nom de la spécialité.");
         }
         const academicClass = matchingClasses[0] ?? null;
-        if (classValue && !academicClass) throw new ApiError(400, "Classe introuvable dans le département.");
+        if (classValue && !academicClass) throw fieldError(400, "academicClassId", "Classe introuvable dans le département.");
 
         const groupValue = rowValue(row, "groupId", "groupeid", "groupe", "groupcode");
         const matchingGroups = groupValue
@@ -150,10 +177,10 @@ export async function POST(request: Request) {
             })
           : [];
         if (matchingGroups.length > 1) {
-          throw new ApiError(400, "Le groupe est ambigu. Indiquez la classe ou la spécialité correspondante.");
+          throw fieldError(400, "groupId", "Le groupe est ambigu. Indiquez la classe ou la spécialité correspondante.");
         }
         const group = matchingGroups[0] ?? null;
-        if (groupValue && !group) throw new ApiError(400, "Groupe introuvable dans la classe ou la spécialité.");
+        if (groupValue && !group) throw fieldError(400, "groupId", "Groupe introuvable dans la classe ou la spécialité.");
 
         const input: ManagedAccountInput = {
           name,
@@ -164,7 +191,6 @@ export async function POST(request: Request) {
           staffNumber: rowValue(row, "staffNumber", "matricule professionnel"),
           phone: rowValue(row, "phone", "telephone", "tel"),
           address: rowValue(row, "address", "adresse"),
-          program: rowValue(row, "program", "programme", "filiere"),
           academicClassId: academicClass?.id,
           specialtyId: specialty?.id,
           groupId: group?.id,
@@ -209,7 +235,7 @@ export async function POST(request: Request) {
           credentialDelivery: delivery,
         });
       } catch (error) {
-        errors.push({ row: rowNumber, name, error: importError(error) });
+        errors.push({ row: rowNumber, name, ...importError(error) });
       }
     }
 

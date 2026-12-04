@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { studentTrack } from "@/lib/academic-track";
 import { getCurrentSession } from "@/lib/auth";
 
 export async function GET(request: Request) {
@@ -17,9 +18,7 @@ export async function GET(request: Request) {
       departmentName: user.department?.name ?? null,
       studentNumber: user.studentNumber,
       staffNumber: user.staffNumber,
-      program: user.program,
-      yearLevel: user.yearLevel,
-      groupName: user.groupName,
+      ...studentTrack(user),
     },
   });
 }

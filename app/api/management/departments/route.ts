@@ -2,13 +2,14 @@ import { Role } from "@prisma/client";
 import { unstable_rethrow } from "next/navigation";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { ApiError, apiErrorResponse, jsonNotAuthenticated } from "@/lib/api-response";
+import { ApiError, apiErrorResponse, fieldError, jsonNotAuthenticated } from "@/lib/api-response";
 import { getCurrentSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
+import { parseInput } from "@/lib/validation";
 
 const departmentSchema = z.object({
   name: z.string().trim().min(3).max(160),
-  code: z.string().trim().min(2).max(20).regex(/^[A-Za-z0-9-]+$/),
+  code: z.string().trim().min(2).max(20).regex(/^[A-Za-z0-9-]+$/, "Le code ne peut contenir que des lettres, chiffres et tirets."),
   description: z.string().trim().max(2000).optional(),
   headId: z.string().uuid().nullable().optional(),
 });
@@ -58,9 +59,8 @@ export async function POST(request: Request) {
     const auth = await directorSession();
     if ("response" in auth) return auth.response;
     const raw = await request.json().catch(() => null);
-    const parsed = departmentSchema.safeParse(raw);
-    if (!parsed.success) throw new ApiError(400, "Les informations du département sont invalides.");
-    if (parsed.data.headId) throw new ApiError(400, "Créez d’abord le département, puis affectez son chef.");
+    const parsed = { data: parseInput(departmentSchema, raw) };
+    if (parsed.data.headId) throw fieldError(400, "headId", "Créez d’abord le département, puis affectez son chef.");
     const department = await prisma.$transaction(async (transaction) => {
       const created = await transaction.department.create({
         data: {
@@ -93,9 +93,7 @@ export async function PATCH(request: Request) {
     const auth = await directorSession();
     if ("response" in auth) return auth.response;
     const raw = await request.json().catch(() => null);
-    const parsed = updateSchema.safeParse(raw);
-    if (!parsed.success) throw new ApiError(400, "Les informations du département sont invalides.");
-    const { id, ...data } = parsed.data;
+    const { id, ...data } = parseInput(updateSchema, raw);
 
     const updated = await prisma.$transaction(async (transaction) => {
       const previous = await transaction.department.findUnique({
@@ -115,16 +113,16 @@ export async function PATCH(request: Request) {
           (nextHeadId !== previous.headId && !head.isActive) ||
           (head.role !== Role.DEPARTMENT_HEAD && head.role !== Role.PROFESSOR)
         ) {
-          throw new ApiError(400, "Le responsable doit être un compte enseignant actif.");
+          throw fieldError(400, "headId", "Le responsable doit être un compte enseignant actif.");
         }
         if (head.departmentId && head.departmentId !== id) {
-          throw new ApiError(400, "Le responsable appartient déjà à un autre département.");
+          throw fieldError(400, "headId", "Ce responsable appartient déjà à un autre département.");
         }
         const otherAssignment = await transaction.department.findFirst({
           where: { headId: nextHeadId, id: { not: id } },
           select: { name: true },
         });
-        if (otherAssignment) throw new ApiError(409, `Ce compte dirige déjà le département ${otherAssignment.name}.`);
+        if (otherAssignment) throw fieldError(409, "headId", `Ce compte dirige déjà le département ${otherAssignment.name}.`);
       }
 
       if (previous.headId && previous.headId !== nextHeadId) {
