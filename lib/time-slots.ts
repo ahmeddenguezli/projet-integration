@@ -104,3 +104,18 @@ export function parseDateOnly(value: string): Date | null {
 export function weekdayOf(date: Date) {
   return date.getUTCDay();
 }
+
+export function isExamDateAndSlotAllowed(date: string, slot: number) {
+  const parsedDate = parseDateOnly(date);
+  if (!parsedDate || !isValidSlot(slot)) return false;
+  const weekday = weekdayOf(parsedDate);
+  return weekday !== 0 && !(weekday === 6 && slot >= 4);
+}
+
+export function isScheduleWeekdayAndSlotAllowed(weekday: number, slot: number) {
+  return Number.isInteger(weekday) &&
+    weekday >= 1 &&
+    weekday <= 6 &&
+    isValidSlot(slot) &&
+    !(weekday === 6 && slot >= 4);
+}

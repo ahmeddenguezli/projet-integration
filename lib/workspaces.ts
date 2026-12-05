@@ -154,6 +154,7 @@ export const workspaces: Record<WorkspaceRole, WorkspaceDefinition> = {
       item("Tableau de bord", "/chef-departement", "layout-dashboard"),
       item("Gestion académique", "/chef-departement/gestion-academique", "graduation-cap"),
       item("Étudiants", "/chef-departement/etudiants", "users"),
+      item("Classes", "/chef-departement/classes", "users"),
       item("Équipe enseignante", "/chef-departement/equipe", "user-check"),
       item("Comptes du département", "/chef-departement/utilisateurs", "users"),
       item("Plannings", "/chef-departement/emploi-du-temps", "calendar-days"),
@@ -563,6 +564,14 @@ const pageDefinitions: Record<string, Omit<WorkspacePageDefinition, "slug">> = {
       ["Inscription · 2026-GE-0312 · Kais Ayadi", "Génie électrique · GE1", "10 oct. 2026", "Pièce manquante", "Pièce manquante"],
       ["Réinscription · 2023-GM-0114 · Mariem Saidi", "Génie mécanique · GM3", "9 oct. 2026", "À examiner", "À examiner"],
     ]),
+  },
+  classes: {
+    title: "Classes du département",
+    description: "Créez des classes par spécialité et année, affectez les étudiants et gérez leur capacité (30 au maximum).",
+    searchPlaceholder: "Rechercher une classe, une spécialité ou une année…",
+    filters: ["Tous", "Disponible", "Complète"],
+    columns: ["Classe", "Spécialité · année · effectif", "Niveau · capacité"],
+    rows: [],
   },
   indicateurs: {
     title: "Indicateurs de l’établissement",

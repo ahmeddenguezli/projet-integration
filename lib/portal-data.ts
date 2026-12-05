@@ -224,8 +224,9 @@ export async function loadPortalData(
           ...(user.role === Role.STUDENT
             ? {
                 OR: [
-                  { groupId: null },
                   ...(user.groupId ? [{ groupId: user.groupId }] : []),
+                ...(user.academicClassId ? [{ academicClassId: user.academicClassId }] : []),
+                { groupId: null, academicClassId: null },
                 ],
               }
             : {}),
@@ -233,7 +234,10 @@ export async function loadPortalData(
         include: {
           course: { include: { assignments: { include: { professor: true } } } },
           room: { include: { buildingRef: true } },
-          studentGroup: true,
+          studentGroup: {
+            include: { academicClass: { select: { id: true, code: true } } },
+          },
+          academicClass: { select: { code: true } },
           _count: { select: { attendanceSessions: true } },
         },
         orderBy: [{ weekday: "asc" }, { slot: "asc" }],
@@ -243,7 +247,7 @@ export async function loadPortalData(
           record(
             entry.id,
             entry.course.title,
-            `${entry.sessionType} · ${entry.course.assignments.map((item) => item.professor.name).join(", ") || "Enseignant à confirmer"} · ${entry.room?.code ?? "Salle à confirmer"}${entry.room ? ` · ${entry.room.buildingRef.name}` : ""} · ${entry.studentGroup?.code ?? "Tous les groupes"}`,
+            `${entry.sessionType} · ${entry.course.assignments.map((item) => item.professor.name).join(", ") || "Enseignant à confirmer"} · ${entry.room?.code ?? "Salle à confirmer"}${entry.room ? ` · ${entry.room.buildingRef.name}` : ""} · ${entry.academicClass ? `Classe ${entry.academicClass.code} · GRP 1 + GRP 2` : entry.studentGroup ? `Classe ${entry.studentGroup.academicClass.code} · ${entry.studentGroup.code}` : "Tous les étudiants du cours"}`,
             `${dayLabels[entry.weekday] ?? "Jour à confirmer"} · ${slotLabel(entry.slot)}`,
             "Confirmé",
             entry.sessionType,
@@ -261,16 +265,16 @@ export async function loadPortalData(
                   createdById: entry.createdById,
                   departmentId: entry.course.departmentId,
                 }),
-              deleteBlockedReason:
-                entry._count.attendanceSessions > 0
-                  ? "Des présences sont enregistrées pour cette séance."
-                  : undefined,
+              deleteBlockedReason: entry._count.attendanceSessions > 0
+                ? "Des présences sont enregistrées pour cette séance."
+                : undefined,
               editValues: {
                 courseId: entry.courseId,
                 weekday: entry.weekday,
                 slot: entry.slot,
                 sessionType: entry.sessionType,
                 groupId: entry.groupId,
+                academicClassId: entry.academicClassId ?? entry.studentGroup?.academicClass.id ?? null,
                 roomId: entry.roomId,
               },
             },
@@ -281,9 +285,20 @@ export async function loadPortalData(
 
     case "examens": {
       const exams = await prisma.exam.findMany({
-        where: { course: courseScope(session) },
+        where: {
+          course: courseScope(session),
+          ...(user.role === Role.STUDENT
+            ? {
+                OR: [
+                  ...(user.academicClassId ? [{ academicClassId: user.academicClassId }] : []),
+                  { academicClassId: null },
+                ],
+              }
+            : {}),
+        },
         include: {
           course: { include: { specialty: true } },
+          academicClass: { select: { code: true } },
           room: true,
           proctors: { include: { professor: { select: { name: true } } } },
           _count: { select: { grades: true } },
@@ -295,7 +310,7 @@ export async function loadPortalData(
           record(
             exam.id,
             exam.title,
-            `${exam.course.title} · ${exam.course.specialty?.name ?? ""} · ${exam.room?.code ?? "Salle à confirmer"}${exam.proctors.length ? ` · Surveillant(s) : ${exam.proctors.map(({ professor }) => professor.name).join(", ")}` : ""}`,
+            `${exam.course.title} · ${exam.academicClass?.code ?? exam.course.specialty?.name ?? ""} · ${exam.room?.code ?? "Salle à confirmer"}${exam.proctors.length ? ` · Surveillant(s) : ${exam.proctors.map(({ professor }) => professor.name).join(", ")}` : ""}`,
             `${dayLabel(exam.examDate)} · ${slotLabel(exam.slot)}`,
             exam.status === "PUBLISHED" ? "Publié" : exam.status,
             exam.type,
@@ -318,6 +333,7 @@ export async function loadPortalData(
                 title: exam.title,
                 courseId: exam.courseId,
                 courseTitle: exam.course.title,
+                academicClassId: exam.academicClassId,
                 type: exam.type,
                 examDate: exam.examDate.toISOString().slice(0, 10),
                 slot: exam.slot,
@@ -326,6 +342,76 @@ export async function loadPortalData(
             },
           ),
         ),
+      };
+    }
+
+    case "classes": {
+      const courseId = searchParams?.get("courseId");
+      let where: Prisma.AcademicClassWhereInput;
+      if (courseId) {
+        requireRoles(session, Role.PROFESSOR, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
+        const course = await prisma.course.findFirst({
+          where: { id: courseId, ...courseScope(session) },
+          select: { id: true, departmentId: true, specialtyId: true, semesterId: true },
+        });
+        if (!course) throw new ApiError(404, "Cours introuvable dans votre périmètre.");
+        where = {
+          specialty: {
+            departmentId: course.departmentId,
+            ...(course.specialtyId ? { id: course.specialtyId } : {}),
+          },
+          academicYear: { semesters: { some: { id: course.semesterId } } },
+        };
+      } else {
+        requireRoles(session, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
+        where = user.role === Role.DIRECTOR
+          ? {}
+          : { specialty: { departmentId: userDepartmentId(session) } };
+      }
+
+      const classes = await prisma.academicClass.findMany({
+        where,
+        include: {
+          specialty: true,
+          academicYear: true,
+          groups: { select: { _count: { select: { scheduleEntries: true } } } },
+          _count: { select: { students: true, scheduleEntries: true } },
+        },
+        orderBy: [{ specialty: { code: "asc" } }, { yearLevel: "asc" }, { code: "asc" }],
+      });
+      return {
+        records: classes.map((academicClass) => {
+          const hasSessions =
+            academicClass._count.scheduleEntries > 0 ||
+            academicClass.groups.some((group) => group._count.scheduleEntries > 0);
+          return record(
+            academicClass.id,
+            academicClass.code,
+            `${academicClass.specialty.name} · ${academicClass.academicYear.label} · ${academicClass._count.students}/${academicClass.capacity} étudiant(s)`,
+            `Niveau ${academicClass.yearLevel} · Capacité ${academicClass.capacity}`,
+            academicClass._count.students >= academicClass.capacity ? "Complète" : "Disponible",
+            academicClass.specialty.code,
+            !courseId && (user.role === Role.DEPARTMENT_HEAD || user.role === Role.DIRECTOR)
+              ? {
+                  canEdit: true,
+                  canDelete: academicClass._count.students === 0 && !hasSessions,
+                  deleteBlockedReason:
+                    academicClass._count.students > 0
+                      ? "Une classe ne peut être supprimée que si aucun étudiant n’y est affecté."
+                      : hasSessions
+                        ? "Cette classe ne peut pas être supprimée tant qu’une séance lui est affectée."
+                        : undefined,
+                  editValues: {
+                    code: academicClass.code,
+                    capacity: academicClass.capacity,
+                    studentCount: academicClass._count.students,
+                    specialtyId: academicClass.specialtyId,
+                    academicYearId: academicClass.academicYearId,
+                  },
+                }
+              : undefined,
+          );
+        }),
       };
     }
 
@@ -957,10 +1043,34 @@ export async function loadPortalData(
     }
 
     case "groupes": {
+      const courseId = searchParams?.get("courseId");
+      const academicClassId = searchParams?.get("academicClassId");
+      let where: Prisma.StudentGroupWhereInput = user.role === Role.DIRECTOR
+        ? {}
+        : { academicClass: { specialty: { departmentId: userDepartmentId(session) } } };
+      if (academicClassId && !courseId) {
+        throw new ApiError(400, "Sélectionnez un cours pour charger les groupes compatibles.");
+      }
+      if (courseId) {
+        requireRoles(session, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
+        const course = await prisma.course.findFirst({
+          where: { id: courseId, ...courseScope(session) },
+          select: { departmentId: true, specialtyId: true, semesterId: true },
+        });
+        if (!course) throw new ApiError(404, "Cours introuvable dans votre périmètre.");
+        where = {
+          academicClass: {
+            ...(academicClassId ? { id: academicClassId } : {}),
+            specialty: {
+              departmentId: course.departmentId,
+              ...(course.specialtyId ? { id: course.specialtyId } : {}),
+            },
+            academicYear: { semesters: { some: { id: course.semesterId } } },
+          },
+        };
+      }
       const groups = await prisma.studentGroup.findMany({
-        where: user.role === Role.DIRECTOR
-          ? {}
-          : { academicClass: { specialty: { departmentId: userDepartmentId(session) } } },
+        where,
         include: { academicClass: { include: { specialty: true } } },
         orderBy: [{ academicClass: { code: "asc" } }, { code: "asc" }],
       });
@@ -968,8 +1078,8 @@ export async function loadPortalData(
         records: groups.map((group) =>
           record(
             group.id,
-            group.code,
-            `${group.academicClass.specialty.name} · ${group.academicClass.code}`,
+            academicClassId ? group.code : `${group.academicClass.code} · ${group.code}`,
+            group.academicClass.specialty.name,
             group.academicClass.yearLevel.toString(),
             "Actif",
             "Groupe",

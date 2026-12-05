@@ -61,6 +61,7 @@ function pageAction(slug: string, role: WorkspaceDefinition["role"]) {
   if ((role === "department" || role === "director") && slug === "notes") return "Valider une note";
   if ((role === "department" || role === "director") && slug === "applications") return "Traiter une candidature";
   if ((role === "department" || role === "director") && slug === "reclamations") return "Traiter une réclamation";
+  if (role === "department" && slug === "classes") return "Créer une classe";
   if (role === "director" && slug === "salles") return "Ajouter une salle";
   if (slug === "gestion-academique") return "Publier une annonce";
   if (slug === "cours") return "Créer un cours";
@@ -266,6 +267,7 @@ function DataPage({
   const [selectedRecord, setSelectedRecord] = useState<WorkspaceRecord | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<WorkspaceRecord | null>(null);
+  const [assigningClass, setAssigningClass] = useState<WorkspaceRecord | null>(null);
   const [deletingRecord, setDeletingRecord] = useState<WorkspaceRecord | null>(null);
   const [deleteError, setDeleteError] = useState("");
   const [deleting, setDeleting] = useState(false);
@@ -504,6 +506,18 @@ function DataPage({
                               Modifier
                             </button>
                           ) : null}
+                          {page.slug === "classes" && workspace.role === "department" && record.id ? (
+                            <button
+                              type="button"
+                              disabled={Number(record.editValues?.studentCount ?? 0) >= Number(record.editValues?.capacity ?? 30)}
+                              onClick={() => setAssigningClass(record)}
+                              className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#237b63] hover:bg-[#eaf6f1] disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {Number(record.editValues?.studentCount ?? 0) >= Number(record.editValues?.capacity ?? 30)
+                                ? "Classe complète"
+                                : "Affecter un étudiant"}
+                            </button>
+                          ) : null}
                           {record.canDelete && record.id ? (
                             <button
                               type="button"
@@ -573,6 +587,18 @@ function DataPage({
                           className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#4a55d4] hover:bg-[#eef0ff]"
                         >
                           Modifier
+                        </button>
+                      ) : null}
+                      {page.slug === "classes" && workspace.role === "department" && record.id ? (
+                        <button
+                          type="button"
+                          disabled={Number(record.editValues?.studentCount ?? 0) >= Number(record.editValues?.capacity ?? 30)}
+                          onClick={() => setAssigningClass(record)}
+                          className="rounded-md px-2.5 py-1.5 text-[11px] font-semibold text-[#237b63] hover:bg-[#eaf6f1] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {Number(record.editValues?.studentCount ?? 0) >= Number(record.editValues?.capacity ?? 30)
+                            ? "Classe complète"
+                            : "Affecter un étudiant"}
                         </button>
                       ) : null}
                       {record.canDelete && record.id ? (
@@ -681,6 +707,22 @@ function DataPage({
           ) : null}
         </Dialog>
       ) : null}
+      {assigningClass?.id ? (
+        <ClassStudentAssignmentDialog
+          classId={assigningClass.id}
+          classCode={assigningClass.title}
+          specialtyId={String(assigningClass.editValues?.specialtyId ?? "")}
+          studentCount={Number(assigningClass.editValues?.studentCount ?? 0)}
+          capacity={Number(assigningClass.editValues?.capacity ?? 30)}
+          onClose={() => setAssigningClass(null)}
+          onAssigned={(studentName) => {
+            setAssigningClass(null);
+            setSuccessMessage(`${studentName} a été affecté à la classe ${assigningClass.title}.`);
+            setLoading(true);
+            setRefreshKey((value) => value + 1);
+          }}
+        />
+      ) : null}
       {deletingRecord ? (
         <Dialog
           title={`Supprimer : ${deletingRecord.title}`}
@@ -742,6 +784,210 @@ function DataPage({
         />
       ) : null}
     </main>
+  );
+}
+
+type StudentAssignmentCandidate = {
+  id: string;
+  name: string;
+  studentNumber: string | null;
+  isActive: boolean;
+  academicClassId: string | null;
+  academicClass: { code: string } | null;
+};
+
+function ClassStudentAssignmentDialog({
+  classId,
+  classCode,
+  specialtyId,
+  studentCount,
+  capacity,
+  onClose,
+  onAssigned,
+}: {
+  classId: string;
+  classCode: string;
+  specialtyId: string;
+  studentCount: number;
+  capacity: number;
+  onClose: () => void;
+  onAssigned: (studentName: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [students, setStudents] = useState<StudentAssignmentCandidate[]>([]);
+  const [pageCount, setPageCount] = useState(1);
+  const [loading, setLoading] = useState(true);
+  const [savingStudentId, setSavingStudentId] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setLoading(true);
+      setError("");
+      const params = new URLSearchParams({
+        page: String(page),
+        pageSize: "50",
+        role: "STUDENT",
+        q: query.trim(),
+      });
+      fetch(`/api/management/users?${params}`, { cache: "no-store", signal: controller.signal })
+        .then(async (response) => {
+          const result = await response.json() as {
+            records?: StudentAssignmentCandidate[];
+            pageCount?: number;
+            error?: string;
+          };
+          if (!response.ok) throw new Error(result.error ?? "Impossible de charger les étudiants.");
+          if (!controller.signal.aborted) {
+            setStudents(result.records ?? []);
+            setPageCount(result.pageCount ?? 1);
+          }
+        })
+        .catch((cause: unknown) => {
+          if (!controller.signal.aborted) {
+            setError(cause instanceof Error ? cause.message : "Impossible de charger les étudiants.");
+          }
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setLoading(false);
+        });
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [page, query]);
+
+  async function assignStudent(student: StudentAssignmentCandidate) {
+    if (student.academicClassId === classId || !student.isActive) return;
+    if (
+      student.academicClassId &&
+      !window.confirm(
+        `${student.name} sera déplacé(e) de la classe ${student.academicClass?.code ?? "actuelle"} vers ${classCode}. Son groupe actuel sera retiré.`,
+      )
+    ) {
+      return;
+    }
+
+    setSavingStudentId(student.id);
+    setError("");
+    try {
+      const response = await fetch("/api/management/users", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: student.id,
+          academicClassId: classId,
+          specialtyId,
+          groupId: null,
+        }),
+      });
+      const result = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Impossible d’affecter cet étudiant.");
+      onAssigned(student.name);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Impossible d’affecter cet étudiant.");
+    } finally {
+      setSavingStudentId("");
+    }
+  }
+
+  return (
+    <Dialog
+      title={`Affecter un étudiant · ${classCode}`}
+      onClose={() => {
+        if (!savingStudentId) onClose();
+      }}
+    >
+      <p className="mb-3 text-[11px] leading-[1.6] text-[#738099]">
+        Effectif : {studentCount}/{capacity}. Recherchez un étudiant du département. Une affectation dans une autre classe demande confirmation et retire son ancien groupe.
+      </p>
+      <label className="mb-3 block">
+        <span className="sr-only">Rechercher un étudiant</span>
+        <input
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setPage(1);
+          }}
+          placeholder="Nom, e-mail ou matricule étudiant…"
+          className="h-10 w-full rounded-lg border border-[#e5e9f1] px-3 text-[12px] outline-none focus:border-[#4a55d4]"
+        />
+      </label>
+      {error ? <p role="alert" className="mb-3 rounded-lg bg-[#fff5f4] p-2.5 text-[11px] text-[#a33c36]">{error}</p> : null}
+      <div className="max-h-72 overflow-y-auto rounded-lg border border-[#e5e9f1]">
+        {loading ? (
+          <p role="status" className="p-4 text-center text-[11px] text-[#738099]">Chargement des étudiants…</p>
+        ) : students.length ? (
+          <ul className="divide-y divide-[#e5e9f1]">
+            {students.map((student) => {
+              const alreadyAssigned = student.academicClassId === classId;
+              return (
+                <li key={student.id} className="flex items-center justify-between gap-3 p-3">
+                  <div className="min-w-0">
+                    <p className="truncate text-[12px] font-semibold">{student.name}</p>
+                    <p className="mt-1 text-[10px] text-[#738099]">
+                      {student.studentNumber ?? "Sans matricule"}
+                      {student.academicClass ? ` · ${student.academicClass.code}` : " · Sans classe"}
+                      {!student.isActive ? " · Compte inactif" : ""}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={alreadyAssigned || !student.isActive || !!savingStudentId}
+                    onClick={() => void assignStudent(student)}
+                    className="shrink-0 rounded-md bg-[#eaf6f1] px-2.5 py-1.5 text-[10px] font-semibold text-[#237b63] disabled:cursor-not-allowed disabled:bg-[#f3f5fa] disabled:text-[#738099]"
+                  >
+                    {savingStudentId === student.id
+                      ? "Affectation…"
+                      : alreadyAssigned
+                        ? "Déjà affecté"
+                        : student.academicClassId
+                          ? "Changer de classe"
+                          : "Affecter"}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="p-4 text-center text-[11px] text-[#738099]">Aucun étudiant trouvé dans votre département.</p>
+        )}
+      </div>
+      {pageCount > 1 ? (
+        <div className="mt-3 flex items-center justify-between">
+          <button
+            type="button"
+            disabled={page <= 1 || loading || !!savingStudentId}
+            onClick={() => setPage((value) => Math.max(1, value - 1))}
+            className="rounded-md border border-[#e5e9f1] px-2.5 py-1.5 text-[11px] disabled:opacity-40"
+          >
+            Précédent
+          </button>
+          <span className="text-[10px] text-[#738099]">Page {page} sur {pageCount}</span>
+          <button
+            type="button"
+            disabled={page >= pageCount || loading || !!savingStudentId}
+            onClick={() => setPage((value) => Math.min(pageCount, value + 1))}
+            className="rounded-md border border-[#e5e9f1] px-2.5 py-1.5 text-[11px] disabled:opacity-40"
+          >
+            Suivant
+          </button>
+        </div>
+      ) : null}
+      <div className="mt-4 flex justify-end">
+        <button
+          type="button"
+          disabled={!!savingStudentId}
+          onClick={onClose}
+          className="rounded-lg border border-[#e5e9f1] px-3 py-2 text-[11px] font-semibold disabled:opacity-50"
+        >
+          Fermer
+        </button>
+      </div>
+    </Dialog>
   );
 }
 

@@ -15,6 +15,7 @@ import { getCurrentSession, type AuthenticatedSession } from "@/lib/auth";
 import { prisma } from "@/lib/db";
 import { parseInput } from "@/lib/validation";
 import { hashPassword } from "@/lib/password";
+import { assertClassHasAvailableSeat } from "@/lib/academic-class";
 
 const userInputSchema = z.object({
   name: z.string().trim().min(2).max(160),
@@ -145,7 +146,7 @@ export async function GET(request: Request) {
           academicClassId: true,
           specialtyId: true,
           groupId: true,
-          academicClass: { select: { code: true, yearLevel: true } },
+          academicClass: { select: { code: true, yearLevel: true, capacity: true } },
           specialty: { select: { name: true } },
           studentGroup: { select: { code: true } },
           courseAssignments: { select: { courseId: true, course: { select: { code: true } } } },
@@ -172,9 +173,11 @@ export async function GET(request: Request) {
           id: true,
           code: true,
           yearLevel: true,
+          capacity: true,
           specialtyId: true,
           specialty: { select: { name: true, departmentId: true } },
           academicYear: { select: { label: true, isCurrent: true } },
+          _count: { select: { students: true } },
           groups: { select: { id: true, code: true } },
         },
         orderBy: [{ yearLevel: "asc" }, { code: "asc" }],
@@ -407,6 +410,9 @@ export async function PATCH(request: Request) {
             }
             specialtyId = group.academicClass.specialtyId;
           }
+        }
+        if (academicClassId && academicClassId !== target.academicClassId) {
+          await assertClassHasAvailableSeat(transaction, academicClassId);
         }
       } else if (data.academicClassId !== undefined || data.specialtyId !== undefined || data.groupId !== undefined) {
         const message = "Les affectations de classe sont réservées aux étudiants.";

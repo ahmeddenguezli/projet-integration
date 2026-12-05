@@ -6,6 +6,7 @@ import {
   Role,
 } from "@prisma/client";
 import { hashPassword } from "../lib/password";
+import { DEFAULT_CLASS_GROUP_CODES } from "../lib/academic-class";
 import { getSlot, weekdayOf } from "../lib/time-slots";
 
 const prisma = new PrismaClient();
@@ -154,14 +155,26 @@ async function main() {
   ]);
   const [groupA, groupB] = await Promise.all([
     prisma.studentGroup.upsert({
-      where: { academicClassId_code: { academicClassId: developmentClass.id, code: "TI2 A" } },
+      where: { academicClassId_code: { academicClassId: developmentClass.id, code: DEFAULT_CLASS_GROUP_CODES[0] } },
       update: {},
-      create: { academicClassId: developmentClass.id, code: "TI2 A" },
+      create: { academicClassId: developmentClass.id, code: DEFAULT_CLASS_GROUP_CODES[0] },
     }),
     prisma.studentGroup.upsert({
-      where: { academicClassId_code: { academicClassId: networkClass.id, code: "TI2 B" } },
+      where: { academicClassId_code: { academicClassId: networkClass.id, code: DEFAULT_CLASS_GROUP_CODES[0] } },
       update: {},
-      create: { academicClassId: networkClass.id, code: "TI2 B" },
+      create: { academicClassId: networkClass.id, code: DEFAULT_CLASS_GROUP_CODES[0] },
+    }),
+  ]);
+  await Promise.all([
+    prisma.studentGroup.upsert({
+      where: { academicClassId_code: { academicClassId: developmentClass.id, code: DEFAULT_CLASS_GROUP_CODES[1] } },
+      update: {},
+      create: { academicClassId: developmentClass.id, code: DEFAULT_CLASS_GROUP_CODES[1] },
+    }),
+    prisma.studentGroup.upsert({
+      where: { academicClassId_code: { academicClassId: networkClass.id, code: DEFAULT_CLASS_GROUP_CODES[1] } },
+      update: {},
+      create: { academicClassId: networkClass.id, code: DEFAULT_CLASS_GROUP_CODES[1] },
     }),
   ]);
 

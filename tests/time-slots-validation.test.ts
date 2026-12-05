@@ -6,6 +6,8 @@ import {
   SLOT_DURATION_MIN,
   TIME_SLOTS,
   getSlot,
+  isExamDateAndSlotAllowed,
+  isScheduleWeekdayAndSlotAllowed,
   isSlotInPast,
   isValidSlot,
   parseDateOnly,
@@ -24,6 +26,7 @@ test("chaque créneau dure 1 h 30 avec 5 min de pause entre deux créneaux", () 
   }
   assert.equal(TIME_SLOTS[0].code, "S1");
   assert.equal(TIME_SLOTS[1].start, "10:05");
+  assert.equal(TIME_SLOTS[3].start, "13:15");
 });
 
 test("validation des numéros de créneau", () => {
@@ -38,6 +41,31 @@ test("dates sans heure", () => {
   const date = parseDateOnly("2027-01-04");
   assert.ok(date);
   assert.equal(weekdayOf(date), 1);
+});
+
+test("les examens sont interdits le dimanche et le samedi à partir de S4", () => {
+  for (const slot of [1, 2, 3]) {
+    assert.equal(isExamDateAndSlotAllowed("2026-12-05", slot), true);
+  }
+  for (const slot of [4, 5, 6]) {
+    assert.equal(isExamDateAndSlotAllowed("2026-12-05", slot), false);
+    assert.equal(isExamDateAndSlotAllowed("2026-12-07", slot), true);
+  }
+  assert.equal(isExamDateAndSlotAllowed("2026-12-06", 1), false);
+  assert.equal(isExamDateAndSlotAllowed("2026-12-05", 7), false);
+});
+
+test("les séances sont interdites le dimanche et le samedi à partir de S4", () => {
+  for (const slot of [1, 2, 3]) {
+    assert.equal(isScheduleWeekdayAndSlotAllowed(6, slot), true);
+  }
+  for (const slot of [4, 5, 6]) {
+    assert.equal(isScheduleWeekdayAndSlotAllowed(6, slot), false);
+    assert.equal(isScheduleWeekdayAndSlotAllowed(5, slot), true);
+  }
+  assert.equal(isScheduleWeekdayAndSlotAllowed(0, 1), false);
+  assert.equal(isScheduleWeekdayAndSlotAllowed(7, 1), false);
+  assert.equal(isScheduleWeekdayAndSlotAllowed(1, 7), false);
 });
 
 test("les créneaux déjà commencés aujourd'hui ne peuvent pas être planifiés", () => {

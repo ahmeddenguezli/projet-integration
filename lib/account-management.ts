@@ -5,6 +5,7 @@ import { ApiError, fieldError } from "@/lib/api-response";
 import { canCreateAccountRole } from "@/lib/authorization";
 import { prisma } from "@/lib/db";
 import { hashPassword } from "@/lib/password";
+import { assertClassHasAvailableSeat } from "@/lib/academic-class";
 
 export type ManagedAccountInput = {
   name: string;
@@ -82,7 +83,12 @@ export async function createManagedAccount(
     throw fieldError(409, "departmentId", "Ce département possède déjà un chef. Attribuez d’abord le poste depuis la gestion des départements.");
   }
 
-  let academicClass: { id: string; specialtyId: string; yearLevel: number } | null = null;
+  let academicClass: {
+    id: string;
+    specialtyId: string;
+    yearLevel: number;
+    capacity: number;
+  } | null = null;
   let specialtyId = input.specialtyId || null;
   const groupId = input.groupId || null;
 
@@ -93,7 +99,12 @@ export async function createManagedAccount(
           id: input.academicClassId,
           specialty: { departmentId },
         },
-        select: { id: true, specialtyId: true, yearLevel: true },
+        select: {
+          id: true,
+          specialtyId: true,
+          yearLevel: true,
+          capacity: true,
+        },
       });
       if (!academicClass) throw fieldError(400, "academicClassId", "Cette classe n’appartient pas au département sélectionné.");
       if (specialtyId && specialtyId !== academicClass.specialtyId) {
@@ -130,12 +141,18 @@ export async function createManagedAccount(
       if (!academicClass) {
         academicClass = await transaction.academicClass.findUnique({
           where: { id: group.academicClassId },
-          select: { id: true, specialtyId: true, yearLevel: true },
+          select: {
+            id: true,
+            specialtyId: true,
+            yearLevel: true,
+            capacity: true,
+          },
         });
         if (!academicClass) throw fieldError(400, "groupId", "La classe de ce groupe n’existe plus.");
         specialtyId = academicClass.specialtyId;
       }
     }
+    if (academicClass) await assertClassHasAvailableSeat(transaction, academicClass.id);
   } else if (input.academicClassId || input.specialtyId || input.groupId) {
     const message = "Les affectations de classe et de groupe sont réservées aux étudiants.";
     throw new ApiError(400, message, {

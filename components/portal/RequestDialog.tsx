@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@/components/portal/Dialog";
+import { MAX_CLASS_CAPACITY } from "@/lib/academic-class";
 import { EXAM_TYPE_LABELS, examTypesForRole } from "@/lib/exam-permissions";
 import {
   focusFirstInvalid,
@@ -10,11 +11,13 @@ import {
   type FieldErrors,
 } from "@/lib/form-validation";
 import {
+  isExamDateAndSlotAllowed,
   isSlotInPast,
   isValidSlot,
   SLOT_BREAK_MIN,
   SLOT_DURATION_MIN,
   TIME_SLOTS,
+  isScheduleWeekdayAndSlotAllowed,
   todayInInstitutionTimeZone,
 } from "@/lib/time-slots";
 import type { WorkspaceDefinition, WorkspaceRecord } from "@/lib/workspaces";
@@ -34,6 +37,8 @@ type TextOptions = {
   pattern?: string;
   title?: string;
   hint?: string;
+  value?: string;
+  onChange?: (value: string) => void;
 };
 
 const WEEKDAYS = [
@@ -83,7 +88,7 @@ const FIELD_LABELS: Record<string, string> = {
   code: "Code", buildingId: "Bâtiment", newBuilding: "Nouveau bâtiment", capacity: "Capacité",
   credits: "Crédits", semesterId: "Semestre", specialtyId: "Filière", departmentId: "Département",
   professorId: "Enseignant", weekday: "Jour", sessionType: "Type de séance", groupId: "Groupe",
-  academicYearId: "Année universitaire", status: "Décision",
+  academicYearId: "Année universitaire", academicClassId: "Classe", yearLevel: "Niveau", status: "Décision",
 };
 
 function todayIso() {
@@ -126,6 +131,24 @@ export function RequestDialog({
   const [submitting, setSubmitting] = useState(false);
   const [options, setOptions] = useState<Record<string, WorkspaceRecord[]>>({});
   const [selectedCourseId, setSelectedCourseId] = useState(String(editingRecord?.editValues?.courseId ?? ""));
+  const [selectedExamDate, setSelectedExamDate] = useState(String(editingRecord?.editValues?.examDate ?? ""));
+  const [selectedExamSlot, setSelectedExamSlot] = useState(String(editingRecord?.editValues?.slot ?? ""));
+  const [selectedScheduleWeekday, setSelectedScheduleWeekday] = useState(String(editingRecord?.editValues?.weekday ?? ""));
+  const [selectedScheduleSlot, setSelectedScheduleSlot] = useState(String(editingRecord?.editValues?.slot ?? ""));
+  const [selectedScheduleClassId, setSelectedScheduleClassId] = useState(String(editingRecord?.editValues?.academicClassId ?? ""));
+  const [selectedScheduleGroupId, setSelectedScheduleGroupId] = useState(
+    String(
+      editingRecord?.editValues?.academicClassId && !editingRecord.editValues.groupId
+        ? "both"
+        : editingRecord?.editValues?.groupId ?? "",
+    ),
+  );
+  const [selectedClassId, setSelectedClassId] = useState(String(editingRecord?.editValues?.academicClassId ?? ""));
+  const [classOptionsCourseId, setClassOptionsCourseId] = useState("");
+  const [classOptionsError, setClassOptionsError] = useState("");
+  const [groupOptionsCourseId, setGroupOptionsCourseId] = useState("");
+  const [groupOptionsClassId, setGroupOptionsClassId] = useState("");
+  const [groupOptionsError, setGroupOptionsError] = useState("");
   const [selectedDepartmentId, setSelectedDepartmentId] = useState(String(editingRecord?.editValues?.departmentId ?? ""));
   const [selectedProfessorIds, setSelectedProfessorIds] = useState<string[]>([]);
   const [roster, setRoster] = useState<WorkspaceRecord[]>([]);
@@ -152,9 +175,11 @@ export function RequestDialog({
                 : resource === "inscriptions"
                   ? ["cours", "etudiants", "annees"]
                   : resource === "emploi-du-temps"
-                    ? ["cours", "groupes", "salles"]
+                    ? ["cours", "salles"]
                     : resource === "examens"
                       ? ["cours", "salles"]
+                      : resource === "classes"
+                        ? ["specialites", "annees"]
                       : resource === "salles"
                         ? ["batiments"]
                         : resource === "cours"
@@ -176,7 +201,7 @@ export function RequestDialog({
       }),
     )
       .then((items) => {
-        if (active) setOptions(Object.fromEntries(items));
+        if (active) setOptions((current) => ({ ...current, ...Object.fromEntries(items) }));
       })
       .catch(() => {
         if (active) setError("Impossible de charger les listes du formulaire (cours, salles, groupes…). Fermez puis rouvrez la fenêtre.");
@@ -207,6 +232,82 @@ export function RequestDialog({
   }, [resource, role, selectedCourseId]);
 
   useEffect(() => {
+    if (!["examens", "emploi-du-temps"].includes(resource) || !selectedCourseId) return;
+    let active = true;
+    fetch(`/api/portal/classes?courseId=${encodeURIComponent(selectedCourseId)}`, { cache: "no-store" })
+      .then(async (response) => {
+        const result = (await response.json()) as { records?: WorkspaceRecord[]; error?: string };
+        if (!response.ok) throw new Error(result.error ?? "Impossible de charger les classes du cours.");
+        if (active) {
+          const classes = result.records ?? [];
+          setOptions((current) => ({ ...current, classes }));
+          if (resource === "examens") {
+            setSelectedClassId((current) =>
+              classes.some((academicClass) => academicClass.id === current) ? current : "",
+            );
+          } else {
+            setSelectedScheduleClassId((current) =>
+              classes.some((academicClass) => academicClass.id === current) ? current : "",
+            );
+          }
+          setClassOptionsCourseId(selectedCourseId);
+          setClassOptionsError("");
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setOptions((current) => ({ ...current, classes: [] }));
+          setClassOptionsCourseId(selectedCourseId);
+          setClassOptionsError(
+            cause instanceof Error ? cause.message : "Impossible de charger les classes du cours.",
+          );
+          if (resource === "examens") {
+            setError(cause instanceof Error ? cause.message : "Impossible de charger les classes du cours.");
+          }
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [resource, selectedCourseId]);
+
+  useEffect(() => {
+    if (resource !== "emploi-du-temps" || !selectedCourseId || !selectedScheduleClassId) return;
+    let active = true;
+    fetch(
+      `/api/portal/groupes?courseId=${encodeURIComponent(selectedCourseId)}&academicClassId=${encodeURIComponent(selectedScheduleClassId)}`,
+      { cache: "no-store" },
+    )
+      .then(async (response) => {
+        const result = (await response.json()) as { records?: WorkspaceRecord[]; error?: string };
+        if (!response.ok) throw new Error(result.error ?? "Impossible de charger les groupes du cours.");
+        if (active) {
+          const groups = result.records ?? [];
+          setOptions((current) => ({ ...current, groupes: groups }));
+          setSelectedScheduleGroupId((current) =>
+            current === "both" || groups.some((group) => group.id === current) ? current : "",
+          );
+          setGroupOptionsCourseId(selectedCourseId);
+          setGroupOptionsClassId(selectedScheduleClassId);
+          setGroupOptionsError("");
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setOptions((current) => ({ ...current, groupes: [] }));
+          setGroupOptionsCourseId(selectedCourseId);
+          setGroupOptionsClassId(selectedScheduleClassId);
+          setGroupOptionsError(
+            cause instanceof Error ? cause.message : "Impossible de charger les groupes du cours.",
+          );
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [resource, selectedCourseId, selectedScheduleClassId]);
+
+  useEffect(() => {
     if (resource !== "absences" || role !== "professor" || !selectedCourseId) return;
     let active = true;
     fetch(`/api/portal/etudiants?courseId=${encodeURIComponent(selectedCourseId)}`, { cache: "no-store" })
@@ -233,6 +334,56 @@ export function RequestDialog({
     });
   }
 
+  function changeExamCourse(courseId: string) {
+    setSelectedCourseId(courseId);
+    setSelectedClassId("");
+    setClassOptionsCourseId("");
+    setClassOptionsError("");
+    setSelectedProfessorIds([]);
+    setOptions((current) => ({ ...current, classes: [], examProctors: [] }));
+    setFieldErrors((current) => {
+      const next = { ...current };
+      delete next.academicClassId;
+      delete next.professorIds;
+      return next;
+    });
+    setError("");
+  }
+
+  function changeScheduleCourse(courseId: string) {
+    setSelectedCourseId(courseId);
+    setSelectedScheduleClassId("");
+    setSelectedScheduleGroupId("");
+    setClassOptionsCourseId("");
+    setClassOptionsError("");
+    setGroupOptionsCourseId("");
+    setGroupOptionsClassId("");
+    setGroupOptionsError("");
+    setOptions((current) => ({ ...current, classes: [], groupes: [] }));
+    setFieldErrors((current) => {
+      const next = { ...current };
+      delete next.academicClassId;
+      delete next.groupId;
+      return next;
+    });
+    setError("");
+  }
+
+  function changeScheduleClass(classId: string) {
+    setSelectedScheduleClassId(classId);
+    setSelectedScheduleGroupId("");
+    setGroupOptionsCourseId("");
+    setGroupOptionsClassId("");
+    setGroupOptionsError("");
+    setOptions((current) => ({ ...current, groupes: [] }));
+    setFieldErrors((current) => {
+      const next = { ...current };
+      delete next.academicClassId;
+      delete next.groupId;
+      return next;
+    });
+  }
+
   /** Règles qui croisent plusieurs champs (en plus des contraintes de chaque champ). */
   function crossFieldErrors(fields: FormData): FieldErrors {
     const errors: FieldErrors = {};
@@ -246,12 +397,83 @@ export function RequestDialog({
       }
     }
     if (resource === "examens") {
+      const classId = text("academicClassId");
+      if (!editingRecord && !text("courseId")) {
+        errors.courseId = "Choisissez le cours concerné.";
+      }
+      if (!classId) {
+        errors.academicClassId = "Choisissez la classe concernée.";
+      } else if (classOptionsCourseId !== selectedCourseId) {
+        errors.academicClassId = "Attendez le chargement des classes du cours.";
+      } else if (!optionsFor("classes").some((academicClass) => academicClass.id === classId)) {
+        errors.academicClassId = "Cette classe n’est pas compatible avec le cours sélectionné.";
+      }
       const date = text("examDate");
-      if (date && weekdayOfIso(date) === 0) errors.examDate = "Aucun examen ne peut avoir lieu un dimanche.";
-      if (date && date < todayIso()) errors.examDate = "La date de l’examen ne peut pas être dans le passé.";
       const slot = Number(text("slot"));
-      if (date && date >= todayIso() && isValidSlot(slot) && isSlotInPast(date, slot)) {
+      if (date) {
+        if (weekdayOfIso(date) === 0) {
+          errors.examDate = "Aucun examen ne peut avoir lieu un dimanche.";
+        } else if (date < todayIso()) {
+          errors.examDate = "La date de l’examen ne peut pas être dans le passé.";
+        } else if (isValidSlot(slot) && !isExamDateAndSlotAllowed(date, slot)) {
+          errors.slot = "Le samedi, les examens sont autorisés uniquement sur S1 à S3 (avant S4, 13:15).";
+        }
+      }
+      if (date && date >= todayIso() && isValidSlot(slot) && isSlotInPast(date, slot) && !errors.slot) {
         errors.slot = "Ce créneau est déjà passé. Choisissez une date ou un créneau futur.";
+      }
+    }
+    if (resource === "emploi-du-temps") {
+      const classId = text("academicClassId");
+      const groupId = text("groupId");
+      if (!classId) {
+        errors.academicClassId = "Choisissez la classe concernée.";
+      } else if (classOptionsCourseId !== selectedCourseId) {
+        errors.academicClassId = "Attendez le chargement des classes compatibles avec le cours.";
+      } else if (!optionsFor("classes").some((academicClass) => academicClass.id === classId)) {
+        errors.academicClassId = "Cette classe n’est pas compatible avec le cours sélectionné.";
+      }
+
+      if (!groupId) {
+        errors.groupId = "Choisissez GRP 1, GRP 2 ou les deux groupes.";
+      } else if (
+        groupOptionsCourseId !== selectedCourseId ||
+        groupOptionsClassId !== classId
+      ) {
+        errors.groupId = "Attendez le chargement des groupes compatibles avec le cours.";
+      } else if (groupId === "both" && optionsFor("groupes").length !== 2) {
+        errors.groupId = "Les deux groupes ne sont pas disponibles pour cette classe.";
+      } else if (groupId !== "both" && !optionsFor("groupes").some((group) => group.id === groupId)) {
+        errors.groupId = "Ce groupe n’est pas compatible avec le cours sélectionné.";
+      }
+
+      const weekday = Number(text("weekday"));
+      const slot = Number(text("slot"));
+      if (weekday && slot && !isScheduleWeekdayAndSlotAllowed(weekday, slot)) {
+        errors.slot = weekday === 6
+          ? "Le samedi, les séances sont autorisées uniquement sur S1 à S3 (avant S4, 13:15)."
+          : "Aucune séance ne peut être planifiée le dimanche.";
+      }
+    }
+    if (resource === "classes") {
+      const code = text("code").toLocaleLowerCase("en-US");
+      const specialtyId = text("specialtyId") || String(editingRecord?.editValues?.specialtyId ?? "");
+      const academicYearId = text("academicYearId") || String(editingRecord?.editValues?.academicYearId ?? "");
+      const duplicate = records.some((record) =>
+        record.id !== editingRecord?.id &&
+        record.title.toLocaleLowerCase("en-US") === code &&
+        record.editValues?.specialtyId === specialtyId &&
+        record.editValues?.academicYearId === academicYearId,
+      );
+      if (code && duplicate) {
+        errors.code = "Cette classe existe déjà pour cette spécialité et cette année (sans distinction de majuscules).";
+      }
+      const capacity = Number(text("capacity"));
+      const studentCount = Number(editingRecord?.editValues?.studentCount ?? 0);
+      if (Number.isFinite(capacity) && capacity > MAX_CLASS_CAPACITY) {
+        errors.capacity = `La capacité maximale autorisée est de ${MAX_CLASS_CAPACITY} étudiants.`;
+      } else if (editingRecord && Number.isFinite(capacity) && capacity < studentCount) {
+        errors.capacity = `Impossible : ${studentCount} étudiant(s) sont déjà affectés. La capacité doit être au moins ${studentCount}.`;
       }
     }
     if (resource === "salles") {
@@ -362,12 +584,26 @@ export function RequestDialog({
         body = {
           ...(editingRecord?.id ? { id: editingRecord.id } : {}),
           ...(!editingRecord ? { courseId: value("courseId") } : {}),
+          academicClassId: value("academicClassId"),
           title: value("title"),
           type: value("type"),
           examDate: value("examDate"),
           slot: Number(value("slot")),
           ...(!editingRecord ? { professorIds: fields.getAll("professorIds").map(String) } : {}),
           ...(value("roomId") ? { roomId: value("roomId") } : editingRecord ? { roomId: null } : {}),
+        };
+      } else if (resource === "classes") {
+        body = {
+          ...(editingRecord?.id ? { id: editingRecord.id } : {}),
+          code: value("code"),
+          capacity: Number(value("capacity")),
+          ...(!editingRecord
+            ? {
+                specialtyId: value("specialtyId"),
+                academicYearId: value("academicYearId"),
+                yearLevel: Number(value("yearLevel")),
+              }
+            : {}),
         };
       } else if (resource === "salles") {
         body = {
@@ -393,7 +629,8 @@ export function RequestDialog({
           weekday: Number(value("weekday")),
           slot: Number(value("slot")),
           sessionType: value("sessionType"),
-          ...(value("groupId") ? { groupId: value("groupId") } : editingRecord ? { groupId: null } : {}),
+          academicClassId: value("academicClassId"),
+          groupId: value("groupId") === "both" ? null : value("groupId"),
           ...(value("roomId") ? { roomId: value("roomId") } : editingRecord ? { roomId: null } : {}),
         };
       } else if (resource === "departements") {
@@ -479,18 +716,24 @@ export function RequestDialog({
   const showSelect = (
     name: string,
     label: string,
-    items: { id?: string; value?: string | number; title?: string; label?: string }[],
+    items: { id?: string; value?: string | number; title?: string; label?: string; disabled?: boolean }[],
     required = true,
     hint?: string,
-    extra?: { value?: string; onChange?: (value: string) => void; placeholder?: string },
+    extra?: {
+      value?: string;
+      onChange?: (value: string) => void;
+      placeholder?: string;
+      disabled?: boolean;
+    },
   ) => {
     return (
       <label key={name} className={labelClass}>
         <span>{label}{required ? <span aria-hidden className="text-[#a33c36]"> *</span> : null}</span>
         <select
-          key={`${name}-${items.length}`}
+          key={`${name}-${items.map((item) => String(item.id ?? item.value ?? "")).join(",")}`}
           name={name}
           required={required}
+          disabled={extra?.disabled}
           className={inputClass(name)}
           {...(extra?.onChange
             ? {
@@ -503,7 +746,7 @@ export function RequestDialog({
           <option value="">{extra?.placeholder ?? (required ? "Choisir…" : "Aucun")}</option>
           {items.map((item) => {
             const optionValue = String(item.id ?? item.value ?? "");
-            return <option key={optionValue} value={optionValue}>{item.title ?? item.label}</option>;
+            return <option key={optionValue} value={optionValue} disabled={item.disabled}>{item.title ?? item.label}</option>;
           })}
         </select>
         {hintText(hint)}
@@ -536,7 +779,12 @@ export function RequestDialog({
           pattern={opts.pattern}
           title={opts.title}
           placeholder={opts.placeholder}
-          defaultValue={defaultValue}
+          {...(opts.onChange
+            ? {
+                value: opts.value ?? "",
+                onChange: (event: React.ChangeEvent<HTMLInputElement>) => opts.onChange?.(event.target.value),
+              }
+            : { defaultValue })}
           className={inputClass(name)}
           {...fieldAria(name)}
         />
@@ -566,8 +814,23 @@ export function RequestDialog({
     );
   };
 
-  const slotItems = TIME_SLOTS.map((slot) => ({ value: slot.number, label: slot.label }));
+  const selectedExamWeekday = selectedExamDate ? weekdayOfIso(selectedExamDate) : null;
+  const slotItems = TIME_SLOTS.map((slot) => ({
+    value: slot.number,
+    label: slot.label,
+    disabled: selectedExamWeekday === 0 || (selectedExamWeekday === 6 && slot.number >= 4),
+  }));
+  const scheduleSlotItems = TIME_SLOTS.map((slot) => ({
+    value: slot.number,
+    label: slot.label,
+    disabled: selectedScheduleWeekday === "6" && slot.number >= 4,
+  }));
+  const scheduleAudienceItems = [
+    ...optionsFor("groupes"),
+    ...(optionsFor("groupes").length === 2 ? [{ id: "both", title: "Les deux groupes" }] : []),
+  ];
   const slotHint = `Chaque créneau dure ${Math.floor(SLOT_DURATION_MIN / 60)} h ${SLOT_DURATION_MIN % 60} min, avec ${SLOT_BREAK_MIN} min de pause entre deux créneaux.`;
+  const scheduleSlotHint = `${slotHint} Aucun cours le dimanche. Le samedi, seuls S1 à S3 sont autorisés.`;
   const courseSelect = (name = "courseId", onChange?: (value: string) => void) =>
     showSelect(name, "Cours", optionsFor("cours"), true, undefined, onChange ? { value: selectedCourseId, onChange } : undefined);
 
@@ -693,10 +956,7 @@ export function RequestDialog({
               <p className="rounded-lg bg-[#f8f9fc] px-3 py-2 text-[11px] text-[#738099]">
                 Cours associé : <span className="font-semibold text-[#202d46]">{String(editingRecord.editValues?.courseTitle ?? "")}</span>
               </p>
-            ) : courseSelect("courseId", (courseId) => {
-                setSelectedCourseId(courseId);
-                setSelectedProfessorIds([]);
-              })}
+            ) : courseSelect("courseId", changeExamCourse)}
             {showText("title", "Intitulé", { minLength: 3, maxLength: 180 })}
             <label className={labelClass}>
               <span>Type d’évaluation<span aria-hidden className="text-[#a33c36]"> *</span></span>
@@ -714,9 +974,67 @@ export function RequestDialog({
               </select>
               {errorText("type")}
             </label>
-            {showText("examDate", "Date", { type: "date", min: todayIso(), hint: "Du lundi au samedi." })}
-            {showSelect("slot", "Créneau", slotItems, true, slotHint)}
+            {showText("examDate", "Date", {
+              type: "date",
+              min: todayIso(),
+              hint: "Aucun examen le dimanche. Le samedi, seuls S1 à S3 sont autorisés.",
+              value: selectedExamDate,
+              onChange: (date) => {
+                setSelectedExamDate(date);
+                if (date && selectedExamSlot && !isExamDateAndSlotAllowed(date, Number(selectedExamSlot))) {
+                  setSelectedExamSlot("");
+                }
+                clearFieldError("examDate");
+                clearFieldError("slot");
+              },
+            })}
+            {showSelect(
+              "slot",
+              "Créneau",
+              slotItems,
+              true,
+              `${slotHint} Le samedi, seuls S1 à S3 sont autorisés; aucun créneau le dimanche.`,
+              {
+                value: selectedExamSlot,
+                onChange: (slot) => {
+                  setSelectedExamSlot(slot);
+                  clearFieldError("slot");
+                },
+              },
+            )}
             {showSelect("roomId", "Salle", optionsFor("salles"), false)}
+            {showSelect(
+              "academicClassId",
+              "Classe concernée",
+              optionsFor("classes"),
+              true,
+              !selectedCourseId
+                ? "Choisissez d’abord un cours."
+                : classOptionsError
+                  ? classOptionsError
+                  : classOptionsCourseId !== selectedCourseId
+                    ? "Chargement des classes compatibles avec le cours…"
+                    : optionsFor("classes").length
+                      ? "Seuls les étudiants inscrits à ce cours et affectés à cette classe seront notifiés."
+                      : "Aucune classe compatible n’est disponible pour ce cours et cette année universitaire.",
+              {
+                value: selectedClassId,
+                onChange: (classId) => {
+                  setSelectedClassId(classId);
+                  clearFieldError("academicClassId");
+                },
+                placeholder: !selectedCourseId
+                  ? "Choisissez d’abord un cours…"
+                  : classOptionsError
+                    ? "Classes indisponibles"
+                    : classOptionsCourseId !== selectedCourseId
+                      ? "Chargement…"
+                      : optionsFor("classes").length
+                        ? "Choisir une classe…"
+                        : "Aucune classe disponible",
+                disabled: !selectedCourseId || classOptionsCourseId !== selectedCourseId || !!classOptionsError,
+              },
+            )}
             {role === "department" && !editingRecord ? (
               <fieldset data-field="professorIds" tabIndex={-1} className="rounded-lg border border-[#e5e9f1] p-3">
                 <legend className="px-1 text-[11px] font-semibold">Enseignants surveillants (facultatif)</legend>
@@ -747,6 +1065,32 @@ export function RequestDialog({
               </fieldset>
             ) : null}
           </>
+        ) : resource === "classes" ? (
+          <>
+            {showText("code", "Code de classe", {
+              minLength: 2,
+              maxLength: 40,
+              placeholder: "DSI3.1",
+              pattern: "[A-Za-z0-9][A-Za-z0-9._ -]*",
+            })}
+            {!editingRecord ? (
+              <>
+                {showSelect("specialtyId", "Spécialité", optionsFor("specialites"))}
+                {showSelect("academicYearId", "Année universitaire", optionsFor("annees"))}
+                {showText("yearLevel", "Niveau", { type: "number", min: 1, max: 6, step: 1, placeholder: "3" })}
+              </>
+            ) : null}
+            {showText("capacity", `Capacité (maximum ${MAX_CLASS_CAPACITY} étudiants)`, {
+              type: "number",
+              min: 1,
+              max: MAX_CLASS_CAPACITY,
+              step: 1,
+              defaultValue: editingRecord ? undefined : String(MAX_CLASS_CAPACITY),
+              hint: editingRecord
+                ? `${String(editingRecord.editValues?.studentCount ?? 0)} étudiant(s) actuellement affecté(s).`
+                : `Une classe peut accueillir entre 1 et ${MAX_CLASS_CAPACITY} étudiants.`,
+            })}
+          </>
         ) : resource === "salles" ? (
           <>
             {showText("code", "Nom ou code de la salle", { minLength: 1, maxLength: 40 })}
@@ -771,11 +1115,105 @@ export function RequestDialog({
           </>
         ) : resource === "emploi-du-temps" ? (
           <>
-            {courseSelect()}
-            {showSelect("weekday", "Jour", WEEKDAYS)}
-            {showSelect("slot", "Créneau", slotItems, true, slotHint)}
+            {courseSelect("courseId", changeScheduleCourse)}
+            {showSelect(
+              "weekday",
+              "Jour",
+              WEEKDAYS,
+              true,
+              "Aucune séance le dimanche.",
+              {
+                value: selectedScheduleWeekday,
+                onChange: (weekday) => {
+                  setSelectedScheduleWeekday(weekday);
+                  if (
+                    selectedScheduleSlot &&
+                    !isScheduleWeekdayAndSlotAllowed(Number(weekday), Number(selectedScheduleSlot))
+                  ) {
+                    setSelectedScheduleSlot("");
+                  }
+                  clearFieldError("weekday");
+                  clearFieldError("slot");
+                },
+              },
+            )}
+            {showSelect(
+              "slot",
+              "Créneau",
+              scheduleSlotItems,
+              true,
+              scheduleSlotHint,
+              {
+                value: selectedScheduleSlot,
+                onChange: (slot) => {
+                  setSelectedScheduleSlot(slot);
+                  clearFieldError("slot");
+                },
+              },
+            )}
             {showSelect("sessionType", "Type de séance", SESSION_TYPES)}
-            {showSelect("groupId", "Groupe", optionsFor("groupes"), false, "Laissez vide pour tous les groupes.")}
+            {showSelect(
+              "academicClassId",
+              "Classe",
+              optionsFor("classes"),
+              true,
+              !selectedCourseId
+                ? "Choisissez d’abord un cours."
+                : classOptionsError
+                  ? classOptionsError
+                  : classOptionsCourseId !== selectedCourseId
+                    ? "Chargement des classes compatibles avec le cours…"
+                    : "Choisissez la classe concernée par cette séance.",
+              {
+                value: selectedScheduleClassId,
+                onChange: changeScheduleClass,
+                placeholder: !selectedCourseId
+                  ? "Choisissez d’abord un cours…"
+                  : classOptionsError
+                    ? "Classes indisponibles"
+                    : classOptionsCourseId !== selectedCourseId
+                      ? "Chargement…"
+                      : "Choisir une classe…",
+                disabled: !selectedCourseId || classOptionsCourseId !== selectedCourseId || !!classOptionsError,
+              },
+            )}
+            {showSelect(
+              "groupId",
+              "Groupes concernés",
+              scheduleAudienceItems,
+              true,
+              !selectedScheduleClassId
+                ? "Choisissez d’abord une classe."
+                : groupOptionsError
+                  ? groupOptionsError
+                  : groupOptionsCourseId !== selectedCourseId || groupOptionsClassId !== selectedScheduleClassId
+                    ? "Chargement des groupes de la classe…"
+                    : "Choisissez GRP 1, GRP 2 ou les deux groupes. Seuls les étudiants des groupes choisis verront la séance.",
+              {
+                value: selectedScheduleGroupId,
+                onChange: (groupId) => {
+                  setSelectedScheduleGroupId(groupId);
+                  clearFieldError("groupId");
+                },
+                placeholder: !selectedCourseId
+                  ? "Choisissez d’abord un cours…"
+                  : !selectedScheduleClassId
+                    ? "Choisissez d’abord une classe…"
+                  : groupOptionsError
+                    ? "Groupes indisponibles"
+                    : groupOptionsCourseId !== selectedCourseId || groupOptionsClassId !== selectedScheduleClassId
+                      ? "Chargement…"
+                      : scheduleAudienceItems.length
+                        ? "Choisir les groupes…"
+                        : "Aucun groupe configuré pour cette classe",
+                disabled:
+                  !selectedCourseId ||
+                  !selectedScheduleClassId ||
+                  groupOptionsCourseId !== selectedCourseId ||
+                  groupOptionsClassId !== selectedScheduleClassId ||
+                  !!groupOptionsError,
+              },
+            )}
             {showSelect("roomId", "Salle", optionsFor("salles"), false)}
           </>
         ) : resource === "departements" ? (

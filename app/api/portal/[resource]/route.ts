@@ -1,6 +1,7 @@
 import {
   ApplicationStatus,
   AttendanceStatus,
+  Prisma,
   RequestStatus,
   Role,
 } from "@prisma/client";
@@ -22,9 +23,20 @@ import {
   canCreateExamType,
   EXAM_TYPE_VALUES,
 } from "@/lib/exam-permissions";
-import { createUserNotification, notifyDepartmentHead } from "@/lib/notifications";
+import {
+  createUserNotification,
+  notifyDepartmentHead,
+  notifyEnrolledStudentsInClass,
+} from "@/lib/notifications";
+import {
+  DEFAULT_CLASS_GROUP_CODES,
+  lockAcademicClass,
+  MAX_CLASS_CAPACITY,
+} from "@/lib/academic-class";
 import { loadPortalData } from "@/lib/portal-data";
 import {
+  isExamDateAndSlotAllowed,
+  isScheduleWeekdayAndSlotAllowed,
   isSlotInPast,
   parseDateOnly,
   slotLabel,
@@ -36,8 +48,10 @@ import { canTransitionApplication, canTransitionRequest } from "@/lib/workflows"
 
 type RouteContext = { params: Promise<{ resource: string }> };
 
-const WEEKDAY_ERROR = "Choisissez un jour entre lundi et samedi.";
+const WEEKDAY_ERROR = "Aucun cours ou séance ne peut être planifié le dimanche.";
+const SATURDAY_SESSION_ERROR = "Le samedi, les séances sont autorisées uniquement sur S1 à S3 (avant S4, 13:15).";
 const SESSION_TYPES = ["COURS", "TD", "TP"] as const;
+const DUPLICATE_CLASS_ERROR = "Cette classe existe déjà pour cette spécialité et cette année (sans distinction de majuscules).";
 
 const requestSchema = z.object({
   title: z.string().trim().min(3).max(180),
@@ -85,7 +99,7 @@ async function requireDepartmentCourseManager(session: AuthenticatedSession, cou
 }
 
 async function resolveScheduleGroup(
-  course: { id: string; departmentId: string; specialtyId: string | null },
+  course: { departmentId: string; specialtyId: string | null; semesterId: string },
   groupId: string | null | undefined,
 ) {
   if (!groupId) return null;
@@ -95,14 +109,15 @@ async function resolveScheduleGroup(
       academicClass: {
         ...(course.specialtyId ? { specialtyId: course.specialtyId } : {}),
         specialty: { departmentId: course.departmentId },
+        academicYear: { semesters: { some: { id: course.semesterId } } },
       },
     },
-    select: { id: true },
+    select: { id: true, academicClassId: true },
   });
   if (!group) {
-    throw fieldError(400, "groupId", "Ce groupe n’appartient pas à la filière et au département du cours.");
+    throw fieldError(400, "groupId", "Ce groupe n’appartient pas à la filière, au département et à l’année du cours.");
   }
-  return group.id;
+  return group;
 }
 
 async function assertRoomInDepartment(roomId: string | null | undefined, departmentId: string) {
@@ -117,12 +132,35 @@ async function assertRoomInDepartment(roomId: string | null | undefined, departm
   }
 }
 
+async function assertClassMatchesCourse(
+  store: Pick<Prisma.TransactionClient, "academicClass">,
+  academicClassId: string,
+  course: { departmentId: string; specialtyId: string | null; semesterId: string },
+) {
+  const academicClass = await store.academicClass.findFirst({
+    where: {
+      id: academicClassId,
+      specialty: {
+        departmentId: course.departmentId,
+        ...(course.specialtyId ? { id: course.specialtyId } : {}),
+      },
+      academicYear: { semesters: { some: { id: course.semesterId } } },
+    },
+    select: { id: true },
+  });
+  if (!academicClass) {
+    throw fieldError(400, "academicClassId", "Choisissez une classe de la filière et de l’année du cours.");
+  }
+}
+
 async function assertScheduleHasNoConflict(input: {
   courseId: string;
   weekday: number;
   slot: number;
   roomId: string | null | undefined;
   groupId: string | null;
+  academicClassId: string | null;
+  groupAcademicClassId: string | null;
   excludeId?: string;
 }) {
   const course = await prisma.course.findUnique({
@@ -131,6 +169,22 @@ async function assertScheduleHasNoConflict(input: {
   });
   if (!course) throw fieldError(404, "courseId", "Ce cours n’existe pas.");
   const professorIds = course.assignments.map(({ professorId }) => professorId);
+  const audienceConflicts: Prisma.ScheduleEntryWhereInput[] = [];
+  if (input.academicClassId) {
+    audienceConflicts.push(
+      { academicClassId: input.academicClassId },
+      { studentGroup: { academicClassId: input.academicClassId } },
+      { courseId: input.courseId, groupId: null, academicClassId: null },
+    );
+  } else if (input.groupId) {
+    audienceConflicts.push(
+      { groupId: input.groupId },
+      ...(input.groupAcademicClassId ? [{ academicClassId: input.groupAcademicClassId }] : []),
+      { courseId: input.courseId, groupId: null, academicClassId: null },
+    );
+  } else {
+    audienceConflicts.push({ courseId: input.courseId });
+  }
 
   const conflicts = await prisma.scheduleEntry.findMany({
     where: {
@@ -139,7 +193,7 @@ async function assertScheduleHasNoConflict(input: {
       ...(input.excludeId ? { id: { not: input.excludeId } } : {}),
       OR: [
         ...(input.roomId ? [{ roomId: input.roomId }] : []),
-        ...(input.groupId ? [{ groupId: input.groupId }] : []),
+        ...audienceConflicts,
         ...(professorIds.length
           ? [{ course: { assignments: { some: { professorId: { in: professorIds } } } } }]
           : []),
@@ -148,6 +202,9 @@ async function assertScheduleHasNoConflict(input: {
     select: {
       roomId: true,
       groupId: true,
+      academicClassId: true,
+      courseId: true,
+      studentGroup: { select: { academicClassId: true } },
       course: { select: { assignments: { select: { professorId: true } } } },
     },
   });
@@ -159,29 +216,90 @@ async function assertScheduleHasNoConflict(input: {
     if (input.roomId && conflict.roomId === input.roomId) {
       fields.roomId = `Cette salle est déjà occupée sur ${when}.`;
     }
-    if (input.groupId && conflict.groupId === input.groupId) {
-      fields.groupId = `Ce groupe a déjà une séance sur ${when}.`;
+    const sameCourseWideAudience =
+      conflict.courseId === input.courseId && !conflict.groupId && !conflict.academicClassId;
+    if (
+      input.academicClassId &&
+      (conflict.academicClassId === input.academicClassId ||
+        conflict.studentGroup?.academicClassId === input.academicClassId ||
+        sameCourseWideAudience)
+    ) {
+      fields.academicClassId = `Cette classe a déjà une séance sur ${when}.`;
+    } else if (
+      input.groupId &&
+      (conflict.groupId === input.groupId ||
+        (!!input.groupAcademicClassId && conflict.academicClassId === input.groupAcademicClassId) ||
+        sameCourseWideAudience)
+    ) {
+      fields.groupId = `Ce groupe ou sa classe a déjà une séance sur ${when}.`;
+    } else if (!input.groupId && !input.academicClassId && conflict.courseId === input.courseId) {
+      fields.courseId = `Ce cours a déjà une séance prévue pour ses étudiants sur ${when}.`;
     }
     if (conflict.course.assignments.some(({ professorId }) => professorIds.includes(professorId))) {
       fields.courseId = `Un enseignant de ce cours est déjà occupé sur ${when}.`;
     }
   }
   fields.slot = "Ce créneau est en conflit avec une autre séance (voir les champs signalés).";
-  throw new ApiError(409, "Cette séance chevauche déjà un cours pour la salle, le groupe ou l’enseignant.", fields);
+  throw new ApiError(409, "Cette séance chevauche déjà un cours pour la salle, la classe/le groupe ou l’enseignant.", fields);
 }
 
-async function assertExamHasNoConflict(input: {
-  examDate: Date;
-  slot: number;
-  roomId: string | null | undefined;
-  professorIds: string[];
-  excludeId?: string;
-}) {
+async function assertExamHasNoConflict(
+  store: Pick<Prisma.TransactionClient, "academicClass" | "exam" | "examProctor" | "scheduleEntry">,
+  input: {
+    examDate: Date;
+    slot: number;
+    academicClassId?: string | null;
+    roomId: string | null | undefined;
+    professorIds: string[];
+    excludeId?: string;
+  },
+) {
   const fields: Record<string, string> = {};
   const when = `le créneau ${slotLabel(input.slot)}`;
+  if (input.academicClassId) {
+    const academicClass = await store.academicClass.findUnique({
+      where: { id: input.academicClassId },
+      select: { specialtyId: true, academicYearId: true },
+    });
+    if (academicClass) {
+      const [otherExam, scheduled] = await Promise.all([
+        store.exam.findFirst({
+          where: {
+            academicClassId: input.academicClassId,
+            examDate: input.examDate,
+            slot: input.slot,
+            ...(input.excludeId ? { id: { not: input.excludeId } } : {}),
+          },
+          select: { id: true },
+        }),
+        store.scheduleEntry.findFirst({
+          where: {
+            weekday: weekdayOf(input.examDate),
+            slot: input.slot,
+            OR: [
+              { academicClassId: input.academicClassId },
+              { studentGroup: { academicClassId: input.academicClassId } },
+              {
+                academicClassId: null,
+                groupId: null,
+                course: {
+                  specialtyId: academicClass.specialtyId,
+                  semesterRef: { academicYearId: academicClass.academicYearId },
+                },
+              },
+            ],
+          },
+          select: { id: true },
+        }),
+      ]);
+      if (otherExam || scheduled) {
+        fields.academicClassId = `Cette classe a déjà une évaluation ou un cours prévu sur ${when} à cette date.`;
+      }
+    }
+  }
   if (input.roomId) {
     const [otherExam, scheduled] = await Promise.all([
-      prisma.exam.findFirst({
+      store.exam.findFirst({
         where: {
           roomId: input.roomId,
           examDate: input.examDate,
@@ -190,7 +308,7 @@ async function assertExamHasNoConflict(input: {
         },
         select: { id: true },
       }),
-      prisma.scheduleEntry.findFirst({
+      store.scheduleEntry.findFirst({
         where: { roomId: input.roomId, weekday: weekdayOf(input.examDate), slot: input.slot },
         select: { id: true },
       }),
@@ -198,18 +316,30 @@ async function assertExamHasNoConflict(input: {
     if (otherExam || scheduled) fields.roomId = `Cette salle est déjà occupée sur ${when} à cette date.`;
   }
   if (input.professorIds.length) {
-    const busy = await prisma.examProctor.findFirst({
-      where: {
-        professorId: { in: input.professorIds },
-        exam: {
-          examDate: input.examDate,
-          slot: input.slot,
-          ...(input.excludeId ? { id: { not: input.excludeId } } : {}),
+    const [busyExam, busySchedule] = await Promise.all([
+      store.examProctor.findFirst({
+        where: {
+          professorId: { in: input.professorIds },
+          exam: {
+            examDate: input.examDate,
+            slot: input.slot,
+            ...(input.excludeId ? { id: { not: input.excludeId } } : {}),
+          },
         },
-      },
-      select: { id: true },
-    });
-    if (busy) fields.professorIds = `Un surveillant sélectionné surveille déjà un autre examen sur ${when}.`;
+        select: { id: true },
+      }),
+      store.scheduleEntry.findFirst({
+        where: {
+          weekday: weekdayOf(input.examDate),
+          slot: input.slot,
+          course: { assignments: { some: { professorId: { in: input.professorIds } } } },
+        },
+        select: { id: true },
+      }),
+    ]);
+    if (busyExam || busySchedule) {
+      fields.professorIds = `Un surveillant sélectionné est déjà occupé sur ${when}.`;
+    }
   }
   if (Object.keys(fields).length) {
     fields.slot = "Ce créneau est en conflit avec une autre activité (voir les champs signalés).";
@@ -230,6 +360,19 @@ function parseExamDate(value: string) {
 }
 
 function assertExamSlotIsNotInPast(examDate: string, slot: number) {
+  if (!isExamDateAndSlotAllowed(examDate, slot)) {
+    const date = parseDateOnly(examDate);
+    if (date && weekdayOf(date) === 0) {
+      throw fieldError(400, "examDate", "Aucun examen ne peut avoir lieu un dimanche.");
+    }
+    if (date && weekdayOf(date) === 6 && slot >= 4) {
+      throw fieldError(
+        400,
+        "slot",
+        "Le samedi, les examens sont autorisés uniquement sur S1 à S3. Le créneau S4 commence à 13:15.",
+      );
+    }
+  }
   if (isSlotInPast(examDate, slot)) {
     throw fieldError(
       400,
@@ -290,6 +433,76 @@ export async function POST(request: Request, context: RouteContext) {
     if (!session) return jsonNotAuthenticated();
     const { resource } = await context.params;
     const input = await jsonBody(request);
+
+    if (resource === "classes") {
+      requireRoles(session, Role.DEPARTMENT_HEAD);
+      const data = parse(
+        z.object({
+          code: z.string().trim().min(2).max(40).regex(/^[A-Za-z0-9][A-Za-z0-9._ -]*$/),
+          specialtyId: z.string().uuid(),
+          academicYearId: z.string().uuid(),
+          yearLevel: z.number().int().min(1).max(6),
+          capacity: z.number().int().min(1).max(MAX_CLASS_CAPACITY).default(MAX_CLASS_CAPACITY),
+        }),
+        input,
+      );
+      const departmentId = userDepartmentId(session);
+      const [specialty, academicYear] = await Promise.all([
+        prisma.specialty.findFirst({
+          where: { id: data.specialtyId, departmentId },
+          select: { id: true },
+        }),
+        prisma.academicYear.findUnique({
+          where: { id: data.academicYearId },
+          select: { id: true },
+        }),
+      ]);
+      if (!specialty) throw fieldError(400, "specialtyId", "Cette spécialité n’appartient pas à votre département.");
+      if (!academicYear) throw fieldError(400, "academicYearId", "Cette année universitaire n’existe pas.");
+      const duplicate = await prisma.academicClass.findFirst({
+        where: {
+          specialtyId: specialty.id,
+          academicYearId: academicYear.id,
+          code: { equals: data.code, mode: "insensitive" },
+        },
+        select: { id: true },
+      });
+      if (duplicate) throw fieldError(409, "code", DUPLICATE_CLASS_ERROR);
+
+      const created = await prisma.$transaction(async (transaction) => {
+        const academicClass = await transaction.academicClass.create({
+          data: {
+            code: data.code,
+            specialtyId: specialty.id,
+            academicYearId: academicYear.id,
+            yearLevel: data.yearLevel,
+            capacity: data.capacity,
+          },
+        });
+        await transaction.studentGroup.createMany({
+          data: DEFAULT_CLASS_GROUP_CODES.map((code) => ({
+            academicClassId: academicClass.id,
+            code,
+          })),
+        });
+        await transaction.auditLog.create({
+          data: {
+            actorId: session.user.id,
+            action: "CLASS_CREATED",
+            resource: "ACADEMIC_CLASS",
+            entityId: academicClass.id,
+            metadata: { code: academicClass.code, capacity: academicClass.capacity },
+          },
+        });
+        return academicClass;
+      }).catch((error: unknown) => {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          throw fieldError(409, "code", DUPLICATE_CLASS_ERROR);
+        }
+        throw error;
+      });
+      return jsonCreated({ record: created });
+    }
 
     if (resource === "profile") {
       const data = parse(profileSchema, input);
@@ -819,6 +1032,7 @@ export async function POST(request: Request, context: RouteContext) {
       const data = parse(
         z.object({
           courseId: z.string().uuid(),
+          academicClassId: z.string().uuid(),
           title: z.string().trim().min(3).max(180),
           type: z.enum(EXAM_TYPE_VALUES),
           examDate: dateOnlySchema,
@@ -841,8 +1055,15 @@ export async function POST(request: Request, context: RouteContext) {
         : await requireDepartmentCourseManager(session, data.courseId);
       await assertRoomInDepartment(data.roomId, course.departmentId);
       const professorIds = [...new Set(data.professorIds)];
-      await assertExamHasNoConflict({ examDate, slot: data.slot, roomId: data.roomId, professorIds });
       const exam = await prisma.$transaction(async (transaction) => {
+        await assertClassMatchesCourse(transaction, data.academicClassId, course);
+        await assertExamHasNoConflict(transaction, {
+          examDate,
+          slot: data.slot,
+          academicClassId: data.academicClassId,
+          roomId: data.roomId,
+          professorIds,
+        });
         if (professorIds.length) {
           const assignments = await transaction.courseAssignment.findMany({
             where: { courseId: course.id, professorId: { in: professorIds } },
@@ -855,6 +1076,7 @@ export async function POST(request: Request, context: RouteContext) {
         const created = await transaction.exam.create({
           data: {
             courseId: course.id,
+            academicClassId: data.academicClassId,
             createdById: session.user.id,
             title: data.title,
             type: data.type,
@@ -869,6 +1091,13 @@ export async function POST(request: Request, context: RouteContext) {
             data: professorIds.map((professorId) => ({ examId: created.id, professorId })),
           });
         }
+        await notifyEnrolledStudentsInClass(transaction, {
+          classId: data.academicClassId,
+          courseId: course.id,
+          title: "Nouvel examen planifié",
+          body: `${data.title} · ${course.title} · ${data.examDate} · ${slotLabel(data.slot)}`,
+          href: "/examens",
+        });
         return created;
       });
       return jsonCreated({ record: exam });
@@ -1030,6 +1259,7 @@ export async function POST(request: Request, context: RouteContext) {
       const data = parse(
         z.object({
           courseId: z.string().uuid(),
+          academicClassId: z.string().uuid(),
           roomId: z.string().uuid().nullable().optional(),
           weekday: z.number().int().min(1, WEEKDAY_ERROR).max(6, WEEKDAY_ERROR),
           slot: slotSchema,
@@ -1039,7 +1269,23 @@ export async function POST(request: Request, context: RouteContext) {
         input,
       );
       const course = await requireDepartmentCourseManager(session, data.courseId);
-      const groupId = await resolveScheduleGroup(course, data.groupId);
+      if (!isScheduleWeekdayAndSlotAllowed(data.weekday, data.slot)) {
+        throw fieldError(
+          400,
+          data.weekday === 6 && data.slot >= 4 ? "slot" : "weekday",
+          data.weekday === 6 && data.slot >= 4 ? SATURDAY_SESSION_ERROR : WEEKDAY_ERROR,
+        );
+      }
+      await assertClassMatchesCourse(prisma, data.academicClassId, course);
+      const group = await resolveScheduleGroup(course, data.groupId);
+      if (data.groupId && !group) {
+        throw fieldError(400, "groupId", "Choisissez un groupe de la classe sélectionnée.");
+      }
+      if (group && group.academicClassId !== data.academicClassId) {
+        throw fieldError(400, "groupId", "Ce groupe n’appartient pas à la classe sélectionnée.");
+      }
+      const groupId = group?.id ?? null;
+      const audienceClassId = group ? null : data.academicClassId;
       await assertRoomInDepartment(data.roomId, course.departmentId);
       await assertScheduleHasNoConflict({
         courseId: course.id,
@@ -1047,6 +1293,8 @@ export async function POST(request: Request, context: RouteContext) {
         slot: data.slot,
         roomId: data.roomId,
         groupId,
+        academicClassId: audienceClassId,
+        groupAcademicClassId: group?.academicClassId ?? null,
       });
       const schedule = await prisma.scheduleEntry.create({
         data: {
@@ -1056,6 +1304,7 @@ export async function POST(request: Request, context: RouteContext) {
           weekday: data.weekday,
           slot: data.slot,
           groupId,
+          academicClassId: audienceClassId,
           ...(data.sessionType ? { sessionType: data.sessionType } : {}),
         },
       });
@@ -1160,6 +1409,73 @@ export async function PATCH(request: Request, context: RouteContext) {
         data: { readAt: new Date() },
       });
       return new NextResponse(null, { status: 204 });
+    }
+
+    if (resource === "classes") {
+      requireRoles(session, Role.DEPARTMENT_HEAD);
+      const data = parse(
+        z.object({
+          id: z.string().uuid(),
+          code: z.string().trim().min(2).max(40).regex(/^[A-Za-z0-9][A-Za-z0-9._ -]*$/).optional(),
+          capacity: z.number().int().min(1).max(MAX_CLASS_CAPACITY).optional(),
+        }).refine((value) => value.code !== undefined || value.capacity !== undefined, "Aucune modification n’a été fournie."),
+        input,
+      );
+      const updated = await prisma.$transaction(async (transaction) => {
+        await lockAcademicClass(transaction, data.id);
+        const academicClass = await transaction.academicClass.findFirst({
+          where: { id: data.id, specialty: { departmentId: userDepartmentId(session) } },
+          include: { _count: { select: { students: true } } },
+        });
+        if (!academicClass) throw new ApiError(404, "Classe introuvable dans votre département.");
+        if (data.capacity !== undefined && data.capacity < academicClass._count.students) {
+          throw fieldError(
+            400,
+            "capacity",
+            `Impossible : ${academicClass._count.students} étudiant(s) sont affectés à cette classe. La capacité doit être au moins ${academicClass._count.students}.`,
+          );
+        }
+        if (data.code !== undefined && data.code !== academicClass.code) {
+          const duplicate = await transaction.academicClass.findFirst({
+            where: {
+              specialtyId: academicClass.specialtyId,
+              academicYearId: academicClass.academicYearId,
+              code: { equals: data.code, mode: "insensitive" },
+              id: { not: academicClass.id },
+            },
+            select: { id: true },
+          });
+          if (duplicate) throw fieldError(409, "code", DUPLICATE_CLASS_ERROR);
+        }
+        try {
+          const result = await transaction.academicClass.update({
+            where: { id: academicClass.id },
+            data: {
+              ...(data.code !== undefined ? { code: data.code } : {}),
+              ...(data.capacity !== undefined ? { capacity: data.capacity } : {}),
+            },
+          });
+          await transaction.auditLog.create({
+            data: {
+              actorId: session.user.id,
+              action: "CLASS_UPDATED",
+              resource: "ACADEMIC_CLASS",
+              entityId: result.id,
+              metadata: {
+                ...(data.code !== undefined ? { code: result.code } : {}),
+                ...(data.capacity !== undefined ? { capacity: result.capacity } : {}),
+              },
+            },
+          });
+          return result;
+        } catch (error) {
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+            throw fieldError(409, "code", DUPLICATE_CLASS_ERROR);
+          }
+          throw error;
+        }
+      });
+      return NextResponse.json({ record: updated });
     }
 
     if (resource === "inscriptions") {
@@ -1358,12 +1674,14 @@ export async function PATCH(request: Request, context: RouteContext) {
         z.object({
           id: z.string().uuid(),
           courseId: z.string().uuid().optional(),
+          academicClassId: z.string().uuid().nullable().optional(),
           roomId: z.string().uuid().nullable().optional(),
           weekday: z.number().int().min(1, WEEKDAY_ERROR).max(6, WEEKDAY_ERROR).optional(),
           slot: slotSchema.optional(),
           groupId: z.string().uuid().nullable().optional(),
           sessionType: z.enum(SESSION_TYPES).optional(),
-        }).refine((value) => Object.keys(value).some((key) => key !== "id"), "Aucune modification n’a été fournie."),
+        })
+          .refine((value) => Object.keys(value).some((key) => key !== "id"), "Aucune modification n’a été fournie."),
         input,
       );
       const entry = await prisma.scheduleEntry.findUnique({ where: { id: data.id } });
@@ -1380,16 +1698,38 @@ export async function PATCH(request: Request, context: RouteContext) {
         : currentCourse;
       const roomId = data.roomId !== undefined ? data.roomId : entry.roomId;
       const requestedGroupId = data.groupId !== undefined ? data.groupId : entry.groupId;
-      const groupId = await resolveScheduleGroup(course, requestedGroupId);
+      const group = await resolveScheduleGroup(course, requestedGroupId);
+      if (requestedGroupId && !group) {
+        throw fieldError(400, "groupId", "Choisissez un groupe de la classe sélectionnée.");
+      }
+      const academicClassId = data.academicClassId !== undefined
+        ? data.academicClassId
+        : entry.academicClassId ?? group?.academicClassId ?? null;
+      if (!academicClassId) throw fieldError(400, "academicClassId", "Choisissez une classe pour cette séance.");
+      await assertClassMatchesCourse(prisma, academicClassId, course);
+      if (group && group.academicClassId !== academicClassId) {
+        throw fieldError(400, "groupId", "Ce groupe n’appartient pas à la classe sélectionnée.");
+      }
+      const groupId = group?.id ?? null;
+      const audienceClassId = group ? null : academicClassId;
       await assertRoomInDepartment(roomId, course.departmentId);
       const weekday = data.weekday ?? entry.weekday;
       const slot = data.slot ?? entry.slot;
+      if (!isScheduleWeekdayAndSlotAllowed(weekday, slot)) {
+        throw fieldError(
+          400,
+          weekday === 6 && slot >= 4 ? "slot" : "weekday",
+          weekday === 6 && slot >= 4 ? SATURDAY_SESSION_ERROR : WEEKDAY_ERROR,
+        );
+      }
       await assertScheduleHasNoConflict({
         courseId: course.id,
         weekday,
         slot,
         roomId,
         groupId,
+        academicClassId: audienceClassId,
+        groupAcademicClassId: group?.academicClassId ?? null,
         excludeId: entry.id,
       });
       const updated = await prisma.scheduleEntry.update({
@@ -1400,6 +1740,7 @@ export async function PATCH(request: Request, context: RouteContext) {
           weekday,
           slot,
           groupId,
+          academicClassId: audienceClassId,
           ...(data.sessionType ? { sessionType: data.sessionType } : {}),
         },
       });
@@ -1411,6 +1752,7 @@ export async function PATCH(request: Request, context: RouteContext) {
       const data = parse(
         z.object({
           id: z.string().uuid(),
+          academicClassId: z.string().uuid().optional(),
           title: z.string().trim().min(3).max(180).optional(),
           type: z.enum(EXAM_TYPE_VALUES).optional(),
           examDate: dateOnlySchema.optional(),
@@ -1430,39 +1772,84 @@ export async function PATCH(request: Request, context: RouteContext) {
       if (data.type && !canCreateExamType(session.user.role, data.type)) {
         throw fieldError(403, "type", "Seul le chef de département peut modifier un examen final ou un devoir surveillé.");
       }
+      const course = session.user.role === Role.PROFESSOR
+        ? await requireCourse(session, exam.courseId)
+        : await requireDepartmentCourseManager(session, exam.courseId);
       if (session.user.role === Role.PROFESSOR) {
-        await requireCourse(session, exam.courseId);
         if (exam.createdById !== session.user.id) {
           throw new ApiError(403, "Vous ne pouvez modifier que les évaluations que vous avez créées.");
         }
-      } else {
-        await requireDepartmentCourseManager(session, exam.courseId);
       }
       if (data.roomId) await assertRoomInDepartment(data.roomId, exam.course.departmentId);
       const examDate = data.examDate !== undefined ? parseExamDate(data.examDate) : exam.examDate;
       const slot = data.slot ?? exam.slot;
       const roomId = data.roomId !== undefined ? data.roomId : exam.roomId;
-      if (data.examDate !== undefined || data.slot !== undefined) {
+      const academicClassId = data.academicClassId ?? exam.academicClassId;
+      if (
+        data.examDate !== undefined ||
+        data.slot !== undefined ||
+        data.academicClassId !== undefined
+      ) {
         assertExamSlotIsNotInPast(examDate.toISOString().slice(0, 10), slot);
       }
-      if (data.examDate !== undefined || data.slot !== undefined || data.roomId !== undefined) {
-        await assertExamHasNoConflict({
-          examDate,
-          slot,
-          roomId,
-          professorIds: exam.proctors.map(({ professorId }) => professorId),
-          excludeId: exam.id,
+      const updated = await prisma.$transaction(async (transaction) => {
+        if (academicClassId) {
+          await assertClassMatchesCourse(transaction, academicClassId, course);
+        }
+        if (
+          data.academicClassId !== undefined ||
+          data.examDate !== undefined ||
+          data.slot !== undefined ||
+          data.roomId !== undefined
+        ) {
+          await assertExamHasNoConflict(transaction, {
+            examDate,
+            slot,
+            academicClassId,
+            roomId,
+            professorIds: exam.proctors.map(({ professorId }) => professorId),
+            excludeId: exam.id,
+          });
+        }
+        const result = await transaction.exam.update({
+          where: { id: exam.id },
+          data: {
+            academicClassId,
+            ...(data.title !== undefined ? { title: data.title } : {}),
+            ...(data.type !== undefined ? { type: data.type } : {}),
+            examDate,
+            slot,
+            roomId,
+          },
         });
-      }
-      const updated = await prisma.exam.update({
-        where: { id: exam.id },
-        data: {
-          ...(data.title !== undefined ? { title: data.title } : {}),
-          ...(data.type !== undefined ? { type: data.type } : {}),
-          examDate,
-          slot,
-          roomId,
-        },
+        const hasChanged =
+          exam.academicClassId !== academicClassId ||
+          exam.title !== result.title ||
+          exam.type !== result.type ||
+          exam.examDate.toISOString().slice(0, 10) !== examDate.toISOString().slice(0, 10) ||
+          exam.slot !== slot ||
+          exam.roomId !== roomId;
+        if (hasChanged) {
+          if (exam.academicClassId && exam.academicClassId !== academicClassId) {
+            await notifyEnrolledStudentsInClass(transaction, {
+              classId: exam.academicClassId,
+              courseId: exam.courseId,
+              title: "Examen retiré de votre classe",
+              body: `${exam.title} · ${course.title} n’est plus prévu pour votre classe.`,
+              href: "/examens",
+            });
+          }
+          if (academicClassId) {
+            await notifyEnrolledStudentsInClass(transaction, {
+              classId: academicClassId,
+              courseId: exam.courseId,
+              title: "Examen mis à jour",
+              body: `${result.title} · ${course.title} · ${examDate.toISOString().slice(0, 10)} · ${slotLabel(slot)}`,
+              href: "/examens",
+            });
+          }
+        }
+        return result;
       });
       return NextResponse.json({ record: updated });
     }
@@ -1882,6 +2269,41 @@ export async function DELETE(request: Request, context: RouteContext) {
 
     const data = parse(z.object({ id: z.string().uuid() }), input);
 
+    if (resource === "classes") {
+      requireRoles(session, Role.DEPARTMENT_HEAD);
+      await prisma.$transaction(async (transaction) => {
+        await lockAcademicClass(transaction, data.id);
+        const academicClass = await transaction.academicClass.findFirst({
+          where: { id: data.id, specialty: { departmentId: userDepartmentId(session) } },
+          include: {
+            groups: { select: { _count: { select: { scheduleEntries: true } } } },
+            _count: { select: { students: true, scheduleEntries: true } },
+          },
+        });
+        if (!academicClass) throw new ApiError(404, "Classe introuvable dans votre département.");
+        if (academicClass._count.students > 0) {
+          throw new ApiError(409, "Cette classe ne peut être supprimée que si aucun étudiant n’y est affecté.");
+        }
+        if (
+          academicClass._count.scheduleEntries > 0 ||
+          academicClass.groups.some((group) => group._count.scheduleEntries > 0)
+        ) {
+          throw new ApiError(409, "Cette classe ne peut pas être supprimée tant qu’une séance lui est affectée.");
+        }
+        await transaction.academicClass.delete({ where: { id: academicClass.id } });
+        await transaction.auditLog.create({
+          data: {
+            actorId: session.user.id,
+            action: "CLASS_DELETED",
+            resource: "ACADEMIC_CLASS",
+            entityId: academicClass.id,
+            metadata: { code: academicClass.code },
+          },
+        });
+      });
+      return new NextResponse(null, { status: 204 });
+    }
+
     if (resource === "emploi-du-temps") {
       requireRoles(session, Role.DEPARTMENT_HEAD, Role.DIRECTOR);
       const entry = await prisma.scheduleEntry.findUnique({
@@ -1911,7 +2333,7 @@ export async function DELETE(request: Request, context: RouteContext) {
       const exam = await prisma.exam.findUnique({
         where: { id: data.id },
         include: {
-          course: { select: { departmentId: true } },
+          course: { select: { departmentId: true, title: true } },
           _count: { select: { grades: true } },
         },
       });
@@ -1927,7 +2349,18 @@ export async function DELETE(request: Request, context: RouteContext) {
       if (exam._count.grades > 0) {
         throw new ApiError(409, "Cette évaluation est liée à des notes et ne peut pas être supprimée.");
       }
-      await prisma.exam.delete({ where: { id: exam.id } });
+      await prisma.$transaction(async (transaction) => {
+        if (exam.academicClassId) {
+          await notifyEnrolledStudentsInClass(transaction, {
+            classId: exam.academicClassId,
+            courseId: exam.courseId,
+            title: "Examen annulé",
+            body: `${exam.title} · ${exam.course.title}`,
+            href: "/examens",
+          });
+        }
+        await transaction.exam.delete({ where: { id: exam.id } });
+      });
       return new NextResponse(null, { status: 204 });
     }
 

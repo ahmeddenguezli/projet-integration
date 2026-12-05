@@ -199,10 +199,13 @@ model AcademicClass {
   academicYearId String         @db.Uuid
   code           String         @db.VarChar(40)
   yearLevel      Int
+  capacity       Int            @default(30)
   specialty      Specialty      @relation(fields: [specialtyId], references: [id], onDelete: Cascade)
   academicYear   AcademicYear   @relation(fields: [academicYearId], references: [id], onDelete: Cascade)
   groups         StudentGroup[]
   students       User[]
+  exams          Exam[]
+  scheduleEntries ScheduleEntry[]
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
 
@@ -337,11 +340,13 @@ model ScheduleEntry {
   weekday            Int
   slot               Int
   groupId            String?             @db.Uuid
+  academicClassId    String?             @db.Uuid
   sessionType        String              @default("COURS") @db.VarChar(40)
   course             Course              @relation(fields: [courseId], references: [id], onDelete: Cascade)
   createdBy          User?               @relation("ScheduleEntryCreator", fields: [createdById], references: [id], onDelete: SetNull)
   room               Room?               @relation(fields: [roomId], references: [id], onDelete: SetNull)
   studentGroup       StudentGroup?       @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  academicClass      AcademicClass?      @relation(fields: [academicClassId], references: [id], onDelete: Restrict)
   attendanceSessions AttendanceSession[]
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
@@ -350,12 +355,14 @@ model ScheduleEntry {
   @@index([weekday, slot])
   @@index([courseId, weekday])
   @@index([groupId])
+  @@index([academicClassId])
   @@index([createdById])
 }
 
 model Exam {
   id          String        @id @default(uuid()) @db.Uuid
   courseId    String        @db.Uuid
+  academicClassId String?   @db.Uuid
   createdById String?       @db.Uuid
   title       String        @db.VarChar(180)
   type        String        @db.VarChar(60)
@@ -364,6 +371,7 @@ model Exam {
   roomId      String?       @db.Uuid
   status      String        @default("PUBLISHED") @db.VarChar(30)
   course      Course        @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  academicClass AcademicClass? @relation(fields: [academicClassId], references: [id], onDelete: SetNull)
   createdBy   User?         @relation("ExamCreator", fields: [createdById], references: [id], onDelete: SetNull)
   room        Room?         @relation(fields: [roomId], references: [id], onDelete: SetNull)
   proctors    ExamProctor[]
@@ -372,6 +380,7 @@ model Exam {
   updatedAt   DateTime      @updatedAt
 
   @@index([courseId, examDate])
+  @@index([academicClassId])
   @@index([examDate, slot])
   @@index([createdById])
 }

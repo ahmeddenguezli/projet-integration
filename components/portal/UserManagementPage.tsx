@@ -11,6 +11,8 @@ type ClassOption = {
   id: string;
   code: string;
   yearLevel: number;
+  capacity: number;
+  _count: { students: number };
   specialtyId: string;
   specialty: { name: string; departmentId: string };
   academicYear: { label: string; isCurrent: boolean };
@@ -215,7 +217,7 @@ function SelectField({
   label: string;
   value: string;
   onChange: (value: string) => void;
-  options: { value: string; label: string }[];
+  options: { value: string; label: string; disabled?: boolean }[];
   required?: boolean;
 } & FieldProps) {
   return (
@@ -230,7 +232,7 @@ function SelectField({
         onChange={(event) => onChange(event.target.value)}
         className={`h-10 rounded-lg border bg-white px-3 text-[13px] font-normal outline-none focus:border-[#4a55d4] ${fieldBorder(error)}`}
       >
-        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        {options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>)}
       </select>
       <FieldError name={name} error={error} />
     </label>
@@ -466,6 +468,16 @@ export function UserManagementPage({
     if (!editing && !form.departmentId) errors.departmentId = "Veuillez choisir un département.";
     if (form.role === "STUDENT" && form.groupId && !form.academicClassId) {
       errors.groupId = "Choisissez d’abord une classe pour pouvoir sélectionner un groupe.";
+    }
+    if (form.role === "STUDENT" && form.academicClassId) {
+      const selectedClass = classes.find((item) => item.id === form.academicClassId);
+      if (
+        selectedClass &&
+        selectedClass._count.students >= selectedClass.capacity &&
+        selectedClass.id !== editing?.academicClassId
+      ) {
+        errors.academicClassId = `Cette classe est complète (${selectedClass._count.students}/${selectedClass.capacity}).`;
+      }
     }
     return errors;
   }
@@ -764,7 +776,13 @@ export function UserManagementPage({
                       { value: "", label: "Sans classe assignée" },
                       ...classes
                         .filter((item) => !form.specialtyId || item.specialtyId === form.specialtyId)
-                        .map((item) => ({ value: item.id, label: `${item.code} · ${item.specialty.name} · ${item.academicYear.label}${item.academicYear.isCurrent ? " · année active" : ""}` })),
+                        .map((item) => ({
+                          value: item.id,
+                          label: `${item.code} · ${item.specialty.name} · ${item.academicYear.label} · ${item._count.students}/${item.capacity}${item.academicYear.isCurrent ? " · année active" : ""}`,
+                          disabled:
+                            item._count.students >= item.capacity &&
+                            item.id !== editing?.academicClassId,
+                        })),
                     ]}
                   />
                   <SelectField
