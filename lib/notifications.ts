@@ -2,8 +2,10 @@ import { Role, type Prisma } from "@prisma/client";
 import { ApiError } from "@/lib/api-response";
 
 type NotificationStore = Pick<Prisma.TransactionClient, "notification">;
+type UserNotificationStore = NotificationStore & Pick<Prisma.TransactionClient, "user">;
 type DepartmentNotificationStore = NotificationStore &
   Pick<Prisma.TransactionClient, "department" | "user">;
+type StudentAudienceStore = UserNotificationStore & Pick<Prisma.TransactionClient, "academicClass">;
 
 export async function createUserNotification(
   store: NotificationStore,
@@ -42,42 +44,88 @@ export async function notifyDepartmentHead(
   return createUserNotification(store, headId, title, body, href);
 }
 
-export async function notifyEnrolledStudentsInClass(
-  store: Pick<Prisma.TransactionClient, "academicClass" | "notification" | "user">,
+export async function getActiveStudentIdsInClass(
+  store: StudentAudienceStore,
   input: {
     classId: string;
-    courseId: string;
-    title: string;
-    body: string;
-    href: string;
+    groupId?: string | null;
   },
 ) {
   const academicClass = await store.academicClass.findUnique({
     where: { id: input.classId },
-    select: { academicYearId: true },
+    select: { id: true },
   });
-  if (!academicClass) throw new ApiError(404, "La classe associée à cet examen n’existe plus.");
+  if (!academicClass) throw new ApiError(404, "La classe associée n’existe plus.");
 
   const students = await store.user.findMany({
     where: {
       role: Role.STUDENT,
       isActive: true,
       academicClassId: input.classId,
-      enrollments: {
-        some: { courseId: input.courseId, academicYearId: academicClass.academicYearId },
-      },
+      ...(input.groupId ? { groupId: input.groupId } : {}),
     },
     select: { id: true },
   });
-  if (!students.length) return 0;
+  return students.map(({ id }) => id);
+}
 
+export async function notifyUsers(
+  store: NotificationStore,
+  input: {
+    userIds: string[];
+    title: string;
+    body: string;
+    href: string;
+  },
+) {
+  const userIds = [...new Set(input.userIds)];
+  if (!userIds.length) return 0;
   const result = await store.notification.createMany({
-    data: students.map(({ id }) => ({
-      userId: id,
+    data: userIds.map((userId) => ({
+      userId,
       title: input.title,
       body: input.body,
       href: input.href,
     })),
   });
   return result.count;
+}
+
+export async function notifyStudentsInClass(
+  store: StudentAudienceStore,
+  input: {
+    classId: string;
+    groupId?: string | null;
+    title: string;
+    body: string;
+    href: string;
+  },
+) {
+  const userIds = await getActiveStudentIdsInClass(store, input);
+  return notifyUsers(store, { ...input, userIds });
+}
+
+export async function notifyAnnouncementAudience(
+  store: UserNotificationStore,
+  input: {
+    departmentId: string | null;
+    targetRole: Role | null;
+    excludeUserId: string;
+    title: string;
+    body: string;
+    href: string;
+  },
+) {
+  const recipients = await store.user.findMany({
+    where: {
+      isActive: true,
+      ...(input.targetRole ? { role: input.targetRole } : {}),
+      ...(input.departmentId
+        ? { OR: [{ departmentId: input.departmentId }, { role: Role.DIRECTOR }] }
+        : {}),
+      id: { not: input.excludeUserId },
+    },
+    select: { id: true },
+  });
+  return notifyUsers(store, { ...input, userIds: recipients.map(({ id }) => id) });
 }
